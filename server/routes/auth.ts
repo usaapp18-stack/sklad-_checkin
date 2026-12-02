@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { db } from '../db/index';
-import { loginRateLimiter, requireAuth, hashSessionToken, setCsrfCookie } from '../middleware/auth';
+import { loginRateLimiter, requireAuth, hashSessionToken, setCsrfCookie, isSecureRequest } from '../middleware/auth';
 import { logAudit } from '../services/audit';
 import { getOrganizationById, getOrganizationSubscription } from '../services/subscription';
 
@@ -112,10 +112,7 @@ authRouter.post('/register-manager', loginRateLimiter, async (req: Request, res:
       [`sess-${uuidv4()}`, userId, tokenHash, expiresAt]
     );
 
-    const isHttps =
-      Boolean(req.secure) ||
-      req.headers['x-forwarded-proto'] === 'https' ||
-      process.env.NODE_ENV === 'production';
+    const isHttps = isSecureRequest(req);
 
     res.cookie('pvz_session', sessionToken, {
       httpOnly: true,
@@ -139,6 +136,7 @@ authRouter.post('/register-manager', loginRateLimiter, async (req: Request, res:
         phone: normalizedPhone,
         name: fullName.trim(),
         role: 'manager',
+        platform_role: null,
         status: 'active',
         organization_id: null,
         org_role: null,
@@ -187,6 +185,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
       password_hash: string;
       name: string;
       role: 'manager' | 'employee';
+      platform_role?: string | null;
       status: 'active' | 'blocked' | 'archived';
       active_organization_id?: string | null;
       is_part_time: boolean;
@@ -198,7 +197,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
       shift_rate?: number;
       night_rate?: number;
     }>(
-      `SELECT id, login, email, phone, password_hash, name, role, status, active_organization_id,
+      `SELECT id, login, email, phone, password_hash, name, role, platform_role, status, active_organization_id,
               is_part_time, is_senior, telegram_username, position, pay_type, hourly_rate, shift_rate, night_rate
        FROM users
        WHERE LOWER(login) = LOWER($1)
@@ -280,10 +279,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
       : { rows: [] as { code: string }[] };
     const locations = locRes.rows.map(r => r.code);
 
-    const isHttps =
-      Boolean(req.secure) ||
-      req.headers['x-forwarded-proto'] === 'https' ||
-      process.env.NODE_ENV === 'production';
+    const isHttps = isSecureRequest(req);
 
     res.cookie('pvz_session', sessionToken, {
       httpOnly: true,
@@ -308,6 +304,7 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
         phone: user.phone || undefined,
         name: user.name,
         role: user.role,
+        platform_role: user.platform_role || null,
         status: user.status,
         organization_id: organizationId,
         org_role: orgRole,
@@ -346,8 +343,14 @@ authRouter.post('/logout', requireAuth, async (req: Request, res: Response): Pro
       await db.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
     }
 
-    res.clearCookie('pvz_session');
-    res.clearCookie('pvz_csrf');
+    const isHttps = isSecureRequest(req);
+    const clearOpts = {
+      path: '/',
+      secure: isHttps,
+      sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    };
+    res.clearCookie('pvz_session', clearOpts);
+    res.clearCookie('pvz_csrf', clearOpts);
 
     if (req.user) {
       await logAudit(req, req.user.id, 'LOGOUT', 'user', req.user.id);
@@ -377,6 +380,7 @@ authRouter.get('/me', requireAuth, (req: Request, res: Response): void => {
       phone: req.user!.phone,
       name: req.user!.name,
       role: req.user!.role,
+      platform_role: req.user!.platformRole || null,
       status: req.user!.status,
       organization_id: req.user!.organizationId,
       org_role: req.user!.orgRole,

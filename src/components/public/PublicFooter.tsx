@@ -69,7 +69,7 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
             <ul className="space-y-2">
               <li>
                 <a href="/about" onClick={e => handleLinkClick(e, '/about')} className="hover:text-white transition-colors">
-                  О сервисе
+                  О компании
                 </a>
               </li>
               <li>
@@ -149,7 +149,7 @@ export const PublicFooter: React.FC<PublicFooterProps> = ({
             )}
             . Все права защищены.
           </span>
-          <span>Учёт смен и расчёт ФОТ для складов и ПВЗ</span>
+          <span>Учёт смен и расчёт ФОТ для складов и ПВЗ · Россия и СНГ</span>
         </div>
       </div>
     </footer>

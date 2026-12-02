@@ -11,6 +11,9 @@ DirectoryIndex index.html
   # 1. Защита конфига, PHP-модулей, базы данных и системных файлов (HTTP 403 Forbidden)
   RewriteRule ^config\.php$ - [F,L]
   RewriteRule ^config\.example\.php$ - [F,L]
+  RewriteRule ^nginx\.beget\.conf.*$ - [F,L]
+  RewriteRule ^ecosystem\.config\..*$ - [F,L]
+  RewriteRule ^package(-lock)?\.json$ - [F,L]
   RewriteRule ^php_api/ - [F,L]
   RewriteRule ^data/ - [F,L]
   RewriteRule ^backups/ - [F,L]
@@ -18,7 +21,7 @@ DirectoryIndex index.html
   RewriteRule ^db\.json$ - [F,L]
   RewriteRule ^\.env.* - [F,L]
   RewriteRule ^\.git.* - [F,L]
-  RewriteRule ^(.*)\.(db|sqlite|sqlite-wal|sqlite-shm|log|sql|bak|py|ts)$ - [F,L]
+  RewriteRule ^(.*)\.(db|sqlite|sqlite-wal|sqlite-shm|log|sql|bak|py|ts|example|conf|cjs)$ - [F,L]
 
   # 2. SEO-файлы и health-check через PHP API
   RewriteRule ^robots\.txt$ api.php?__route__=v1/public/robots [L,QSA]

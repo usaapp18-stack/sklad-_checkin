@@ -2,7 +2,20 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { db } from '../db/index';
 import { getOrganizationById, getOrganizationSubscription } from '../services/subscription';
-import type { OrganizationInfo, SubscriptionInfo } from '../../src/types';
+import type { OrganizationInfo, PlatformRole, SubscriptionInfo } from '../../src/types';
+
+export const ALL_PLATFORM_ROLES: PlatformRole[] = [
+  'super_admin',
+  'admin',
+  'manager',
+  'support',
+  'content_manager',
+  'pricing_manager',
+];
+
+export function isValidPlatformRole(val: unknown): val is PlatformRole {
+  return typeof val === 'string' && ALL_PLATFORM_ROLES.includes(val as PlatformRole);
+}
 
 export interface AuthUser {
   id: string;
@@ -11,6 +24,7 @@ export interface AuthUser {
   phone?: string;
   name: string;
   role: 'employee' | 'manager';
+  platformRole: PlatformRole | null;
   status: string;
   organizationId: string | null;
   orgRole: 'owner' | 'manager' | 'employee' | null;
@@ -40,12 +54,18 @@ export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+export function isSecureRequest(req?: Request): boolean {
+  if (!req) return false;
+  const proto = String(req.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure) || proto === 'https';
+}
+
 export function setCsrfCookie(res: Response, req?: Request): string {
   const token = crypto.randomBytes(32).toString('hex');
-  const isHttps =
-    Boolean(req?.secure) ||
-    req?.headers?.['x-forwarded-proto'] === 'https' ||
-    process.env.NODE_ENV === 'production';
+  const isHttps = isSecureRequest(req);
   res.cookie('pvz_csrf', token, {
     httpOnly: false,
     secure: isHttps,
@@ -78,6 +98,7 @@ export const authenticate = async (req: Request, _res: Response, next: NextFunct
       phone?: string;
       name: string;
       role: 'employee' | 'manager';
+      platform_role?: string | null;
       status: string;
       active_organization_id?: string | null;
       is_part_time: number | boolean;
@@ -89,7 +110,7 @@ export const authenticate = async (req: Request, _res: Response, next: NextFunct
       shift_rate?: number;
       night_rate?: number;
     }>(
-      `SELECT s.user_id, s.expires_at, u.login, u.email, u.phone, u.name, u.role, u.status,
+      `SELECT s.user_id, s.expires_at, u.login, u.email, u.phone, u.name, u.role, u.platform_role, u.status,
               u.active_organization_id, u.is_part_time, u.is_senior, u.telegram_username,
               u.position, u.pay_type, u.hourly_rate, u.shift_rate, u.night_rate
        FROM sessions s
@@ -163,6 +184,7 @@ export const authenticate = async (req: Request, _res: Response, next: NextFunct
       phone: session.phone || undefined,
       name: session.name,
       role: session.role,
+      platformRole: isValidPlatformRole(session.platform_role) ? session.platform_role : null,
       status: session.status,
       organizationId,
       orgRole,
@@ -214,6 +236,26 @@ export const requireManager = (req: Request, res: Response, next: NextFunction):
     return;
   }
   next();
+};
+
+export const requirePlatformRole = (allowedRoles: PlatformRole[] = ALL_PLATFORM_ROLES) => {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Требуется авторизация в панели управления' },
+      });
+      return;
+    }
+    if (!req.user.platformRole || !allowedRoles.includes(req.user.platformRole)) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'PLATFORM_FORBIDDEN', message: 'Недостаточно прав администратора платформы' },
+      });
+      return;
+    }
+    next();
+  };
 };
 
 export const requireOrganization = (req: Request, res: Response, next: NextFunction): void => {
@@ -385,7 +427,9 @@ export const csrfProtection = (req: Request, res: Response, next: NextFunction):
     originalUrl.startsWith('/api/v1/billing/webhooks/') ||
     originalUrl.startsWith('/api/billing/webhooks/') ||
     originalUrl.startsWith('/api/v1/auth/csrf-token') ||
-    originalUrl.startsWith('/api/auth/csrf-token')
+    originalUrl.startsWith('/api/auth/csrf-token') ||
+    originalUrl.startsWith('/api/admin/bootstrap-claim') ||
+    originalUrl.startsWith('/api/v1/admin/bootstrap-claim')
   ) {
     return next();
   }

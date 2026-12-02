@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { TodayView } from './TodayView';
 import { StaffManagementView } from './StaffManagementView';
@@ -11,22 +11,20 @@ import { PickupPointsManagementView } from './PickupPointsManagementView';
 import { ScheduledNotificationsView } from './ScheduledNotificationsView';
 import { TelegramSettingsView } from './TelegramSettingsView';
 import {
-  CalendarDays,
-  Building2,
-  Users,
-  UserPlus,
-  BarChart3,
-  FileSpreadsheet,
-  Bell,
-  Send,
-  CalendarCheck,
   ArrowLeftRight,
-  LayoutGrid,
-  ChevronDown,
-  ChevronRight,
+  BarChart3,
+  Bell,
+  Building2,
+  CalendarCheck,
+  CalendarDays,
+  FileSpreadsheet,
+  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Send,
+  UserPlus,
+  Users,
   X,
-  Clock,
-  Settings2,
 } from 'lucide-react';
 
 type ActiveViewId =
@@ -41,7 +39,22 @@ type ActiveViewId =
   | 'telegram'
   | 'notifications';
 
-type PrimaryGroupId = 'today' | 'scheduleGroup' | 'staffGroup' | 'pvz' | 'financeGroup' | 'automationGroup';
+type NavGroupId = 'operations' | 'team' | 'finance' | 'automation';
+
+interface NavSectionItem {
+  id: ActiveViewId;
+  groupId: NavGroupId;
+  groupLabel: string;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+  alertCount?: number;
+  countLabel?: number;
+  statusText?: string;
+  statusTone?: 'ok' | 'warn';
+}
+
+const SIDEBAR_STORAGE_KEY = 'skladin_manager_sidebar_collapsed';
 
 export const ManagerDashboard: React.FC = () => {
   const {
@@ -53,625 +66,373 @@ export const ManagerDashboard: React.FC = () => {
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<ActiveViewId>('today');
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isAutomationMenuOpen, setIsAutomationMenuOpen] = useState(false);
-  const automationMenuRef = useRef<HTMLDivElement>(null);
-  const mobileNavRef = useRef<HTMLDivElement>(null);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const pendingAppsCount = applications.filter(a => a.status === 'pending').length;
   const pendingSwapsCount = swaps.filter(s => s.status === 'open' || s.status === 'claimed').length;
   const activeStaffCount = staffList.filter((s: any) => s.status === 'active').length;
+  const totalAttentionAlerts = pendingAppsCount + pendingSwapsCount;
 
-  const getPrimaryGroup = (tab: ActiveViewId): PrimaryGroupId => {
-    if (tab === 'schedule' || tab === 'swaps') return 'scheduleGroup';
-    if (tab === 'staff' || tab === 'applications') return 'staffGroup';
-    if (tab === 'reports' || tab === 'excel') return 'financeGroup';
-    if (tab === 'telegram' || tab === 'notifications') return 'automationGroup';
-    if (tab === 'pvz') return 'pvz';
-    return 'today';
+  const toggleSidebarCollapse = () => {
+    setIsSidebarCollapsed(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors in restricted environments
+      }
+      return next;
+    });
   };
 
-  const activeGroup = getPrimaryGroup(activeTab);
-
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent | TouchEvent) => {
-      if (automationMenuRef.current && !automationMenuRef.current.contains(event.target as Node)) {
-        setIsAutomationMenuOpen(false);
-      }
+    if (!isMobileDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobileDrawerOpen(false);
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsAutomationMenuOpen(false);
-    };
-    if (isAutomationMenuOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('touchstart', handleClickOutside);
-      document.addEventListener('keydown', handleKeyDown);
-    }
+    document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('touchstart', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', onKeyDown);
     };
-  }, [isAutomationMenuOpen]);
+  }, [isMobileDrawerOpen]);
 
-  useEffect(() => {
-    if (mobileNavRef.current) {
-      const activeEl = mobileNavRef.current.querySelector('[data-active="true"]') as HTMLElement;
-      if (activeEl) {
-        activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }
-    }
-  }, [activeGroup]);
+  const navGroups: { id: NavGroupId; title: string }[] = [
+    { id: 'operations', title: 'Оперативный контроль' },
+    { id: 'team', title: 'Команда и объекты' },
+    { id: 'finance', title: 'Табель и финансы' },
+    { id: 'automation', title: 'Автоматизация' },
+  ];
 
-  const primaryNavItems: {
-    id: PrimaryGroupId;
-    defaultTab: ActiveViewId;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    alertCount?: number;
-    countLabel?: number;
-    desc: string;
-  }[] = [
+  const navSections: NavSectionItem[] = [
     {
       id: 'today',
-      defaultTab: 'today',
-      label: 'Сегодня',
+      groupId: 'operations',
+      groupLabel: 'Оперативный контроль',
+      label: 'Сегодня на складах',
+      desc: 'Оперативная сводка явок и открытых смен за текущий день',
       icon: CalendarDays,
-      desc: 'Оперативная сводка явок и открытых смен за день',
     },
     {
-      id: 'scheduleGroup',
-      defaultTab: 'schedule',
-      label: 'График и биржа',
+      id: 'schedule',
+      groupId: 'operations',
+      groupLabel: 'Оперативный контроль',
+      label: 'График смен',
+      desc: 'Календарь назначений и планирование по шаблонам',
       icon: CalendarCheck,
-      alertCount: pendingSwapsCount > 0 ? pendingSwapsCount : undefined,
-      desc: 'Планирование смен и биржа замен сотрудников',
     },
     {
-      id: 'staffGroup',
-      defaultTab: 'staff',
-      label: 'Персонал',
+      id: 'swaps',
+      groupId: 'operations',
+      groupLabel: 'Оперативный контроль',
+      label: 'Биржа смен',
+      desc: 'Запросы сотрудников на обмен и подмену смен',
+      icon: ArrowLeftRight,
+      alertCount: pendingSwapsCount > 0 ? pendingSwapsCount : undefined,
+    },
+    {
+      id: 'staff',
+      groupId: 'team',
+      groupLabel: 'Команда и объекты',
+      label: 'Работники склада',
+      desc: 'Штат, роли, почасовые и сменные ставки, выработка',
       icon: Users,
-      alertCount: pendingAppsCount > 0 ? pendingAppsCount : undefined,
       countLabel: activeStaffCount,
-      desc: 'Штат склада, ставки, выработка и анкеты кандидатов',
+    },
+    {
+      id: 'applications',
+      groupId: 'team',
+      groupLabel: 'Команда и объекты',
+      label: 'Анкеты кандидатов',
+      desc: 'Заявки соискателей на работу и быстрое оформление',
+      icon: UserPlus,
+      alertCount: pendingAppsCount > 0 ? pendingAppsCount : undefined,
     },
     {
       id: 'pvz',
-      defaultTab: 'pvz',
-      label: 'Склады',
+      groupId: 'team',
+      groupLabel: 'Команда и объекты',
+      label: 'Склады и объекты',
+      desc: 'Точки, рабочие зоны, геозоны и QR-коды проходной',
       icon: Building2,
       countLabel: pickupPoints.length,
-      desc: 'Складские объекты, QR-коды проходной и геозоны',
     },
     {
-      id: 'financeGroup',
-      defaultTab: 'reports',
-      label: 'Табель и выплаты',
-      icon: BarChart3,
-      desc: 'Сводный табель часов, тарифы и экспорт в Excel',
-    },
-  ];
-
-  const subTabsByGroup: Partial<
-    Record<
-      PrimaryGroupId,
-      {
-        id: ActiveViewId;
-        label: string;
-        icon: React.ComponentType<{ className?: string }>;
-        badge?: number | string;
-        badgeVariant?: 'amber' | 'sky';
-      }[]
-    >
-  > = {
-    scheduleGroup: [
-      { id: 'schedule', label: 'График смен', icon: CalendarCheck },
-      {
-        id: 'swaps',
-        label: 'Биржа смен',
-        icon: ArrowLeftRight,
-        badge: pendingSwapsCount > 0 ? pendingSwapsCount : undefined,
-        badgeVariant: 'amber',
-      },
-    ],
-    staffGroup: [
-      {
-        id: 'staff',
-        label: 'Работники склада',
-        icon: Users,
-        badge: activeStaffCount,
-        badgeVariant: 'sky',
-      },
-      {
-        id: 'applications',
-        label: 'Анкеты кандидатов',
-        icon: UserPlus,
-        badge: pendingAppsCount > 0 ? pendingAppsCount : undefined,
-        badgeVariant: 'amber',
-      },
-    ],
-    financeGroup: [
-      { id: 'reports', label: 'Табель и расчёт ФОТ', icon: BarChart3 },
-      { id: 'excel', label: 'Экспорт в Excel (.xlsx)', icon: FileSpreadsheet },
-    ],
-    automationGroup: [
-      {
-        id: 'telegram',
-        label: 'Telegram-бот и отчёты',
-        icon: Send,
-        badge: telegramSettings?.isConfigured ? 'Активен' : 'Не настроен',
-        badgeVariant: telegramSettings?.isConfigured ? 'sky' : 'amber',
-      },
-      {
-        id: 'notifications',
-        label: 'Планировщик рассылок',
-        icon: Clock,
-      },
-    ],
-  };
-
-  const navSections = [
-    {
-      id: 'today' as const,
-      label: 'Сегодня на складах',
-      category: 'operations' as const,
-      categoryLabel: 'Операции дня',
-      desc: 'Явки, открытые смены и присутствие рабочих онлайн',
-      icon: CalendarDays,
-    },
-    {
-      id: 'schedule' as const,
-      label: 'График смен',
-      category: 'operations' as const,
-      categoryLabel: 'График и биржа',
-      desc: 'Планирование и назначение смен по складам',
-      icon: CalendarCheck,
-    },
-    {
-      id: 'swaps' as const,
-      label: 'Биржа смен',
-      category: 'operations' as const,
-      categoryLabel: 'График и биржа',
-      desc: 'Запросы рабочих на взаимный обмен сменами',
-      icon: ArrowLeftRight,
-      badge: pendingSwapsCount > 0 ? pendingSwapsCount : undefined,
-      badgeVariant: 'amber' as const,
-    },
-    {
-      id: 'staff' as const,
-      label: 'Работники склада',
-      category: 'network' as const,
-      categoryLabel: 'Персонал и склады',
-      desc: 'Список рабочих, должности, ставки и выработка',
-      icon: Users,
-      badge: activeStaffCount,
-      badgeVariant: 'sky' as const,
-    },
-    {
-      id: 'applications' as const,
-      label: 'Анкеты кандидатов',
-      category: 'network' as const,
-      categoryLabel: 'Персонал и склады',
-      desc: 'Анкеты соискателей на складские должности',
-      icon: UserPlus,
-      badge: pendingAppsCount > 0 ? pendingAppsCount : undefined,
-      badgeVariant: 'amber' as const,
-    },
-    {
-      id: 'pvz' as const,
-      label: 'Склады и объекты',
-      category: 'network' as const,
-      categoryLabel: 'Персонал и склады',
-      desc: 'Склады, геозоны и QR-коды проходной',
-      icon: Building2,
-      badge: pickupPoints.length,
-      badgeVariant: 'sky' as const,
-    },
-    {
-      id: 'reports' as const,
+      id: 'reports',
+      groupId: 'finance',
+      groupLabel: 'Табель и финансы',
       label: 'Табель и расчёт ФОТ',
-      category: 'finance' as const,
-      categoryLabel: 'Табель и выплаты',
-      desc: 'Сводный табель часов, тарифы и начисления',
+      desc: 'Отработанные часы, ночные доплаты, доходы и расходы',
       icon: BarChart3,
     },
     {
-      id: 'excel' as const,
+      id: 'excel',
+      groupId: 'finance',
+      groupLabel: 'Табель и финансы',
       label: 'Экспорт в Excel',
-      category: 'finance' as const,
-      categoryLabel: 'Табель и выплаты',
-      desc: 'Выгрузка расчётных ведомостей .xlsx',
+      desc: 'Готовые ведомости смен и выплат в формате .xlsx',
       icon: FileSpreadsheet,
     },
     {
-      id: 'telegram' as const,
+      id: 'telegram',
+      groupId: 'automation',
+      groupLabel: 'Автоматизация',
       label: 'Telegram-бот',
-      category: 'system' as const,
-      categoryLabel: 'Автоматизация',
-      desc: 'Подключение бота и чата руководителя',
+      desc: 'Подключение уведомлений и ежедневных сводок в Telegram',
       icon: Send,
-      badge: telegramSettings?.isConfigured ? 'Активен' : 'Не настроен',
-      badgeVariant: telegramSettings?.isConfigured ? ('sky' as const) : ('amber' as const),
+      statusText: telegramSettings?.isConfigured ? 'Активен' : 'Настроить',
+      statusTone: telegramSettings?.isConfigured ? 'ok' : 'warn',
     },
     {
-      id: 'notifications' as const,
-      label: 'Планировщик рассылок',
-      category: 'system' as const,
-      categoryLabel: 'Автоматизация',
-      desc: 'Авто-напоминания сотрудникам по расписанию',
+      id: 'notifications',
+      groupId: 'automation',
+      groupLabel: 'Автоматизация',
+      label: 'Рассылки',
+      desc: 'Автоматические напоминания сотрудникам по расписанию',
       icon: Bell,
     },
   ];
 
-  const categories = [
-    { id: 'operations', title: 'Смены и график' },
-    { id: 'network', title: 'Персонал и склады' },
-    { id: 'finance', title: 'Табель и выплаты' },
-    { id: 'system', title: 'Автоматизация' },
-  ] as const;
-
   const currentSection = navSections.find(s => s.id === activeTab) || navSections[0];
   const CurrentIcon = currentSection.icon;
-  const activeSubTabs = subTabsByGroup[activeGroup];
 
-  return (
-    <div className="max-w-7xl mx-auto py-5 sm:py-6 px-4 sm:px-6 lg:px-8 space-y-5 text-[#111111]">
-
-      {/* DESKTOP CONSOLIDATED NAVIGATION (5 Primary Sections + Automation Menu) */}
-      <div className="hidden md:flex items-center justify-between gap-3 border-b border-[#d9dbe0]">
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {primaryNavItems.map(item => {
-            const Icon = item.icon;
-            const isActive = activeGroup === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.defaultTab)}
-                title={item.desc}
-                className={`flex items-center gap-2 px-3 py-2.5 text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-2 -mb-px ${
-                  isActive
-                    ? 'border-[#2f63ff] text-[#111111] font-semibold'
-                    : 'border-transparent text-[#5d6270] hover:text-[#111111] hover:bg-[#f7f9ff] font-medium rounded-t'
-                }`}
-              >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-                <span>{item.label}</span>
-                {item.alertCount !== undefined ? (
-                  <span className="px-1.5 py-0.5 rounded-xs bg-[#2f63ff] text-white text-[10px] font-bold font-mono tabular-nums leading-none">
-                    {item.alertCount}
-                  </span>
-                ) : item.countLabel !== undefined ? (
-                  <span className={`text-[11px] font-mono tabular-nums font-semibold ${isActive ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`}>
-                    {item.countLabel}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Secondary Admin Setup Menu: Automation (Telegram & Reminders) */}
-        <div ref={automationMenuRef} className="relative shrink-0 pl-2 border-l border-[#d9dbe0]">
-          <button
-            type="button"
-            onClick={() => setIsAutomationMenuOpen(prev => !prev)}
-            className={`flex items-center gap-1.5 px-3 py-2.5 text-xs transition-colors cursor-pointer whitespace-nowrap border-b-2 -mb-px ${
-              activeGroup === 'automationGroup'
-                ? 'border-[#2f63ff] text-[#111111] font-semibold'
-                : 'border-transparent text-[#5d6270] hover:text-[#111111] hover:bg-[#f7f9ff] font-medium rounded-t'
-            }`}
-            aria-haspopup="menu"
-            aria-expanded={isAutomationMenuOpen}
-            title="Настройка Telegram-бота и авто-рассылок"
+  const renderSidebarNavItems = (collapsed: boolean, onSelect?: () => void) => (
+    <nav className="space-y-4" aria-label="Разделы кабинета руководителя">
+      {navGroups.map((group, groupIdx) => {
+        const items = navSections.filter(s => s.groupId === group.id);
+        return (
+          <div
+            key={group.id}
+            className={groupIdx > 0 ? 'pt-3 border-t border-[#e5e7eb]' : ''}
           >
-            <Settings2 className={`w-3.5 h-3.5 shrink-0 ${activeGroup === 'automationGroup' ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-            <span>Автоматизация</span>
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${isAutomationMenuOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          {isAutomationMenuOpen && (
-            <div
-              role="menu"
-              className="absolute right-0 mt-1.5 w-64 bg-white border border-[#d9dbe0] rounded-md shadow-sm py-1 z-40"
-            >
-              <div className="px-3 py-1.5 border-b border-[#e5e7eb] bg-[#f7f9ff] text-[11px] font-semibold text-[#5d6270]">
-                Бот и уведомления
+            {!collapsed && (
+              <div className="px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#5d6270]">
+                {group.title}
               </div>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setActiveTab('telegram');
-                  setIsAutomationMenuOpen(false);
-                }}
-                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'telegram'
-                    ? 'bg-[#eef2ff] text-[#111111] font-semibold'
-                    : 'text-[#2d313b] hover:bg-[#f7f9ff] hover:text-[#111111]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Send className="w-3.5 h-3.5 text-[#2f63ff]" />
-                  <span>Telegram-бот</span>
-                </span>
-                <span className={`text-[11px] font-medium ${telegramSettings?.isConfigured ? 'text-emerald-700' : 'text-[#b45309]'}`}>
-                  {telegramSettings?.isConfigured ? 'Активен' : 'Настроить'}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setActiveTab('notifications');
-                  setIsAutomationMenuOpen(false);
-                }}
-                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'notifications'
-                    ? 'bg-[#eef2ff] text-[#111111] font-semibold'
-                    : 'text-[#2d313b] hover:bg-[#f7f9ff] hover:text-[#111111]'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Bell className="w-3.5 h-3.5 text-[#2f63ff]" />
-                  <span>Планировщик рассылок</span>
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* MOBILE NAVIGATION */}
-      <div className="block md:hidden space-y-2">
-        <div className="p-3.5 bg-white border border-[#d9dbe0] rounded-md">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CurrentIcon className="w-4 h-4 text-[#2f63ff] shrink-0" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#5d6270]">
-                  <span>{currentSection.categoryLabel}</span>
-                  {currentSection.badge !== undefined && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono font-bold text-[#2f63ff] tabular-nums">
-                        {currentSection.badge}
-                      </span>
-                    </>
-                  )}
-                </div>
-                <h3 className="text-sm font-semibold text-[#111111] truncate">
-                  {currentSection.label}
-                </h3>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsMobileMenuOpen(true)}
-              className="flex items-center gap-1.5 py-1.5 px-3 bg-[#f7f9ff] hover:bg-[#eef2ff] text-[#111111] rounded text-xs font-semibold shrink-0 transition-colors cursor-pointer border border-[#d9dbe0]"
-              title="Открыть все разделы"
-            >
-              <LayoutGrid className="w-3.5 h-3.5 text-[#2f63ff]" />
-              <span>Разделы</span>
-              {(pendingAppsCount > 0 || pendingSwapsCount > 0) && (
-                <span className="px-1.5 py-0.5 rounded-xs bg-[#2f63ff] text-white text-[10px] font-bold font-mono tabular-nums leading-none">
-                  {pendingAppsCount + pendingSwapsCount}
-                </span>
-              )}
-              <ChevronDown className="w-3.5 h-3.5 text-[#5d6270]" />
-            </button>
-          </div>
-        </div>
-
-        <div
-          ref={mobileNavRef}
-          className="flex items-center gap-1 p-1 bg-white border border-[#d9dbe0] rounded-md overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {primaryNavItems.map(item => {
-            const Icon = item.icon;
-            const isActive = activeGroup === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.defaultTab)}
-                data-active={isActive}
-                className={`relative shrink-0 px-2.5 h-8 flex items-center justify-center gap-1.5 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  isActive
-                    ? 'bg-[#111111] text-white'
-                    : 'text-[#2d313b] hover:text-[#111111] hover:bg-[#f7f9ff]'
-                }`}
-                title={item.label}
-              >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-                <span>{item.label}</span>
-                {item.alertCount !== undefined && (
-                  <span className="px-1 py-0.5 rounded-xs bg-[#2f63ff] text-white text-[10px] font-bold font-mono tabular-nums leading-none">
-                    {item.alertCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setActiveTab('telegram')}
-            data-active={activeGroup === 'automationGroup'}
-            className={`relative shrink-0 px-2.5 h-8 flex items-center justify-center gap-1.5 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              activeGroup === 'automationGroup'
-                ? 'bg-[#111111] text-white'
-                : 'text-[#2d313b] hover:text-[#111111] hover:bg-[#f7f9ff]'
-            }`}
-            title="Автоматизация"
-          >
-            <Settings2 className={`w-3.5 h-3.5 shrink-0 ${activeGroup === 'automationGroup' ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-            <span>Бот</span>
-          </button>
-        </div>
-      </div>
-
-      {/* CONTEXTUAL SUB-NAVIGATION BAR FOR GROUPED SECTIONS */}
-      {activeSubTabs && (
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="inline-flex items-center gap-1 p-1 bg-[#f7f9ff] border border-[#d9dbe0] rounded-md">
-            {activeSubTabs.map(sub => {
-              const SubIcon = sub.icon;
-              const isSubActive = activeTab === sub.id;
-              return (
-                <button
-                  key={sub.id}
-                  type="button"
-                  onClick={() => setActiveTab(sub.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    isSubActive
-                      ? 'bg-white text-[#111111] border border-[#d9dbe0]'
-                      : 'text-[#5d6270] hover:text-[#111111] border border-transparent'
-                  }`}
-                >
-                  <SubIcon className={`w-3.5 h-3.5 shrink-0 ${isSubActive ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-                  <span>{sub.label}</span>
-                  {sub.badge !== undefined && (
-                    <span
-                      className={`text-[11px] font-mono tabular-nums font-bold ${
-                        sub.badgeVariant === 'amber'
-                          ? 'text-[#b45309]'
-                          : 'text-[#5d6270]'
-                      }`}
-                    >
-                      {sub.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* MOBILE FULL NAVIGATION DRAWER */}
-      {isMobileMenuOpen && (
-        <div
-          onClick={(e) => { if (e.target === e.currentTarget) setIsMobileMenuOpen(false); }}
-          className="fixed inset-0 bg-[#111111]/55 z-50 flex flex-col justify-end sm:justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-        >
-          <div className="bg-white border-t sm:border border-[#d9dbe0] rounded-t-md sm:rounded-md w-full max-w-lg mx-auto overflow-hidden flex flex-col max-h-[88vh] animate-in slide-in-from-bottom duration-200 text-[#111111]">
-            
-            {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-white/10 bg-[#111111] text-white flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <LayoutGrid className="w-5 h-5 text-[#2f63ff] shrink-0" />
-                <div>
-                  <h3 className="text-base font-semibold text-white">Разделы управления</h3>
-                  <p className="text-xs text-white/70">Выберите раздел для перехода</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="p-1.5 text-white/70 hover:text-white rounded hover:bg-white/10 transition-colors cursor-pointer"
-                title="Закрыть"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-4 overflow-y-auto space-y-4">
-              {categories.map(cat => {
-                const items = navSections.filter(s => s.category === cat.id);
+            )}
+            <div className="space-y-0.5">
+              {items.map(item => {
+                const Icon = item.icon;
+                const isSelected = activeTab === item.id;
                 return (
-                  <div key={cat.id} className="space-y-1.5">
-                    <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-[#5d6270]">
-                      {cat.title}
-                    </div>
-                    <div className="bg-white border border-[#d9dbe0] rounded-md divide-y divide-[#e5e7eb] overflow-hidden">
-                      {items.map(item => {
-                        const ItemIcon = item.icon;
-                        const isSelected = activeTab === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setActiveTab(item.id);
-                              setIsMobileMenuOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between p-3 text-left transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#eef2ff] text-[#111111]'
-                                : 'bg-white hover:bg-[#f7f9ff] text-[#2d313b]'
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      onSelect?.();
+                    }}
+                    title={collapsed ? item.label : item.desc}
+                    aria-label={item.label}
+                    aria-current={isSelected ? 'page' : undefined}
+                    className={`relative w-full flex items-center rounded transition-colors cursor-pointer ${
+                      collapsed
+                        ? 'justify-center h-10 px-0'
+                        : 'justify-between gap-2 px-2.5 py-2 text-left'
+                    } ${
+                      isSelected
+                        ? 'bg-[#eef2ff] text-[#111111] font-semibold ring-1 ring-inset ring-[#dce4f8]'
+                        : 'text-[#2d313b] hover:bg-[#f7f9ff] hover:text-[#111111] font-medium'
+                    }`}
+                  >
+                    <span className={`flex items-center min-w-0 ${collapsed ? '' : 'gap-2.5'}`}>
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isSelected ? 'text-[#2f63ff]' : 'text-[#5d6270]'
+                        }`}
+                      />
+                      {!collapsed && (
+                        <span className="text-xs truncate">{item.label}</span>
+                      )}
+                    </span>
+
+                    {collapsed ? (
+                      item.alertCount !== undefined && (
+                        <span
+                          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-xs bg-[#2f63ff]"
+                          aria-label={`Уведомлений: ${item.alertCount}`}
+                        />
+                      )
+                    ) : (
+                      <span className="shrink-0 flex items-center">
+                        {item.alertCount !== undefined ? (
+                          <span className="px-1.5 py-0.5 rounded-xs bg-[#2f63ff] text-white text-[10px] font-bold font-mono tabular-nums leading-none">
+                            {item.alertCount}
+                          </span>
+                        ) : item.countLabel !== undefined ? (
+                          <span
+                            className={`text-[11px] font-mono tabular-nums font-semibold ${
+                              isSelected ? 'text-[#2f63ff]' : 'text-[#5d6270]'
                             }`}
                           >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <ItemIcon className={`w-4 h-4 shrink-0 ${isSelected ? 'text-[#2f63ff]' : 'text-[#5d6270]'}`} />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs font-semibold text-[#111111]">
-                                    {item.label}
-                                  </span>
-                                  {item.badge !== undefined && (
-                                    <span
-                                      className={`text-xs font-mono tabular-nums font-bold ${
-                                        item.badgeVariant === 'amber'
-                                          ? 'text-[#b45309]'
-                                          : 'text-[#2f63ff]'
-                                      }`}
-                                    >
-                                      {item.badge}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-[#5d6270] truncate">{item.desc}</p>
-                              </div>
-                            </div>
-
-                            <div className="shrink-0 ml-2">
-                              {isSelected ? (
-                                <span className="text-[11px] font-semibold text-[#2f63ff]">Активен</span>
-                              ) : (
-                                <ChevronRight className="w-4 h-4 text-[#5d6270]" />
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                            {item.countLabel}
+                          </span>
+                        ) : item.statusText ? (
+                          <span
+                            className={`text-[11px] font-medium ${
+                              item.statusTone === 'ok' ? 'text-emerald-700' : 'text-[#b45309]'
+                            }`}
+                          >
+                            {item.statusText}
+                          </span>
+                        ) : null}
+                      </span>
+                    )}
+                  </button>
                 );
               })}
             </div>
+          </div>
+        );
+      })}
+    </nav>
+  );
 
-            {/* Modal Footer */}
-            <div className="p-3 border-t border-[#d9dbe0] bg-[#f7f9ff] flex justify-end">
+  return (
+    <div className="max-w-7xl mx-auto py-4 sm:py-6 px-4 sm:px-6 lg:px-8 text-[#111111]">
+      <div className="flex items-start gap-5 lg:gap-6">
+        {/* DESKTOP LEFT SIDEBAR (Collapsible: 244px <-> 64px) */}
+        <aside
+          className={`hidden lg:flex flex-col shrink-0 sticky top-[76px] max-h-[calc(100vh-92px)] bg-white border border-[#d9dbe0] rounded-md transition-[width] duration-200 ${
+            isSidebarCollapsed ? 'w-[64px]' : 'w-[244px]'
+          }`}
+          aria-label="Боковое меню руководителя"
+        >
+          {/* Sidebar Header & Collapse Toggle */}
+          <div
+            className={`flex items-center border-b border-[#e5e7eb] h-11 px-3 ${
+              isSidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
+            }`}
+          >
+            {!isSidebarCollapsed && (
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#5d6270] truncate">
+                Управление
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebarCollapse}
+              className="p-1.5 rounded text-[#5d6270] hover:text-[#111111] hover:bg-[#f7f9ff] transition-colors cursor-pointer"
+              title={isSidebarCollapsed ? 'Развернуть боковое меню' : 'Свернуть боковое меню'}
+              aria-label={isSidebarCollapsed ? 'Развернуть боковое меню' : 'Свернуть боковое меню'}
+              aria-expanded={!isSidebarCollapsed}
+            >
+              {isSidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Scrollable Sidebar Links */}
+          <div className="flex-1 overflow-y-auto p-2.5">
+            {renderSidebarNavItems(isSidebarCollapsed)}
+          </div>
+        </aside>
+
+        {/* MAIN RIGHT WORKSPACE */}
+        <div className="flex-1 min-w-0 space-y-5">
+          {/* Active Section Context Bar + Mobile/Tablet Left Drawer Trigger */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#d9dbe0]">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="w-full py-2.5 bg-[#111111] hover:bg-[#2f63ff] text-white rounded text-xs font-semibold transition-colors text-center cursor-pointer"
+                onClick={() => setIsMobileDrawerOpen(true)}
+                className="lg:hidden inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 bg-white hover:bg-[#f7f9ff] text-[#111111] border border-[#d9dbe0] rounded text-xs font-semibold shrink-0 transition-colors cursor-pointer"
+                aria-label="Открыть меню разделов"
               >
-                Закрыть меню
+                <PanelLeft className="w-4 h-4 text-[#2f63ff]" />
+                <span>Меню</span>
+                {totalAttentionAlerts > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-xs bg-[#2f63ff] text-white text-[10px] font-bold font-mono tabular-nums leading-none">
+                    {totalAttentionAlerts}
+                  </span>
+                )}
+              </button>
+
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CurrentIcon className="w-4 h-4 text-[#2f63ff] shrink-0 hidden sm:block" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#5d6270]">
+                    <span className="truncate">{currentSection.groupLabel}</span>
+                    {currentSection.alertCount !== undefined && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono font-bold text-[#2f63ff] tabular-nums">
+                          {currentSection.alertCount} в работе
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <h1 className="text-base sm:text-lg font-bold text-[#111111] truncate leading-tight">
+                    {currentSection.label}
+                  </h1>
+                </div>
+              </div>
+            </div>
+
+            <p className="hidden xl:block text-xs text-[#5d6270] truncate max-w-md">
+              {currentSection.desc}
+            </p>
+          </div>
+
+          {/* Active Dashboard Screen */}
+          <div>
+            {activeTab === 'today' && <TodayView />}
+            {activeTab === 'pvz' && <PickupPointsManagementView />}
+            {activeTab === 'notifications' && <ScheduledNotificationsView />}
+            {activeTab === 'telegram' && <TelegramSettingsView />}
+            {activeTab === 'schedule' && <SchedulePlannerView />}
+            {activeTab === 'swaps' && <ShiftSwapManagerView />}
+            {activeTab === 'staff' && <StaffManagementView />}
+            {activeTab === 'applications' && <ApplicationsView />}
+            {activeTab === 'reports' && <ReportsView />}
+            {activeTab === 'excel' && <ExcelExportView />}
+          </div>
+        </div>
+      </div>
+
+      {/* MOBILE / TABLET LEFT SLIDE-OVER DRAWER */}
+      {isMobileDrawerOpen && (
+        <div
+          onClick={e => {
+            if (e.target === e.currentTarget) setIsMobileDrawerOpen(false);
+          }}
+          className="lg:hidden fixed inset-0 bg-[#111111]/55 z-50 flex justify-start"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Разделы кабинета руководителя"
+        >
+          <aside className="w-[290px] max-w-[85vw] h-full bg-white border-r border-[#d9dbe0] flex flex-col text-[#111111]">
+            <div className="px-4 py-3.5 border-b border-[#e5e7eb] bg-[#111111] text-white flex items-center justify-between">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-white">Разделы управления</div>
+                <div className="text-[11px] text-white/70 truncate">{currentSection.label}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileDrawerOpen(false)}
+                className="p-1.5 text-white/75 hover:text-white rounded hover:bg-white/10 transition-colors cursor-pointer"
+                aria-label="Закрыть меню"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-          </div>
+            <div className="flex-1 overflow-y-auto p-3">
+              {renderSidebarNavItems(false, () => setIsMobileDrawerOpen(false))}
+            </div>
+          </aside>
         </div>
       )}
-
-      {/* Content Sections */}
-      <div>
-        {activeTab === 'today' && <TodayView />}
-        {activeTab === 'pvz' && <PickupPointsManagementView />}
-        {activeTab === 'notifications' && <ScheduledNotificationsView />}
-        {activeTab === 'telegram' && <TelegramSettingsView />}
-        {activeTab === 'schedule' && <SchedulePlannerView />}
-        {activeTab === 'swaps' && <ShiftSwapManagerView />}
-        {activeTab === 'staff' && <StaffManagementView />}
-        {activeTab === 'applications' && <ApplicationsView />}
-        {activeTab === 'reports' && <ReportsView />}
-        {activeTab === 'excel' && <ExcelExportView />}
-      </div>
-
     </div>
   );
 };

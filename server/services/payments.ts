@@ -5,8 +5,12 @@ import {
   BillingPeriodMonths,
   TARIFF_BY_ID,
   TariffId,
-  calculateTariffPrice,
 } from '../../src/config/tariffs';
+import {
+  calculateLiveTariffPrice,
+  getLivePricingConfig,
+  validatePromoCode,
+} from './pricing';
 import {
   activatePaidSubscription,
   validateTariffDowngrade,
@@ -31,6 +35,7 @@ export interface CreateCheckoutInput {
   tariffId: TariffId;
   periodMonths: BillingPeriodMonths;
   paymentMethod: PaymentMethodType;
+  promoCode?: string;
   returnUrl?: string;
   companyRequisites?: {
     companyName?: string;
@@ -42,10 +47,12 @@ export interface CreateCheckoutInput {
 
 export interface CheckoutResult {
   ok: boolean;
-  code?: 'PROVIDER_NOT_CONFIGURED' | 'DOWNGRADE_BLOCKED' | 'PROVIDER_ERROR';
+  code?: 'PROVIDER_NOT_CONFIGURED' | 'DOWNGRADE_BLOCKED' | 'PROVIDER_ERROR' | 'INVALID_PROMO';
   message?: string;
   payment?: BillingPaymentItem & {
     companyRequisites?: Record<string, string>;
+    promoCode?: string;
+    promoDiscountRub?: number;
   };
 }
 
@@ -98,9 +105,31 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
     };
   }
 
-  // 2. Server-side authoritative pricing calculation
-  const calc = calculateTariffPrice(input.tariffId, input.periodMonths);
-  const tariff = TARIFF_BY_ID[input.tariffId];
+  // 2. Optional promo code validation + authoritative server-side pricing calculation
+  let appliedPromoCode: string | null = null;
+  let appliedPromoId: string | null = null;
+  let promoDiscountPercent = 0;
+
+  if (input.promoCode && input.promoCode.trim().length > 0) {
+    const promoRes = await validatePromoCode(input.promoCode);
+    if (!promoRes.valid) {
+      return {
+        ok: false,
+        code: 'INVALID_PROMO',
+        message: promoRes.reason || 'Промокод недействителен',
+      };
+    }
+    appliedPromoCode = promoRes.code;
+    appliedPromoId = promoRes.promoId || null;
+    promoDiscountPercent = promoRes.discountPercent;
+  }
+
+  const [calc, livePricing] = await Promise.all([
+    calculateLiveTariffPrice(input.tariffId, input.periodMonths, promoDiscountPercent),
+    getLivePricingConfig(),
+  ]);
+  const tariff = livePricing.planById[input.tariffId] || TARIFF_BY_ID[input.tariffId];
+  const payableAmountRub = calc.finalAfterPromoRub;
 
   if (input.paymentMethod === 'yandex_split') {
     return {
@@ -122,24 +151,41 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       address: input.companyRequisites?.address?.trim() || '',
     };
 
-    await db.query(
-      `INSERT INTO payments (
-         id, organization_id, user_id, tariff_id, period_months, discount_percent,
-         amount_rub, payment_method, provider, status, invoice_number, company_requisites, metadata
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'invoice', 'manual_invoice', 'pending', $8, $9, $10)`,
-      [
-        paymentId,
-        input.organizationId,
-        input.userId,
-        calc.tariffId,
-        calc.months,
-        calc.discountPercent,
-        calc.finalPriceRub,
-        invoiceNumber,
-        JSON.stringify(reqPayload),
-        JSON.stringify({ tariffName: tariff.name, note: 'Awaiting bank settlement confirmation' }),
-      ]
-    );
+    await db.transaction(async client => {
+      if (appliedPromoId) {
+        await client.query(
+          `UPDATE promo_codes
+           SET used_count = used_count + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND is_active = TRUE AND (max_uses IS NULL OR used_count < max_uses)`,
+          [appliedPromoId]
+        );
+      }
+      await client.query(
+        `INSERT INTO payments (
+           id, organization_id, user_id, tariff_id, period_months, discount_percent,
+           amount_rub, promo_code, promo_discount_rub, payment_method, provider, status, invoice_number, company_requisites, metadata
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'invoice', 'manual_invoice', 'pending', $10, $11, $12)`,
+        [
+          paymentId,
+          input.organizationId,
+          input.userId,
+          calc.tariffId,
+          calc.months,
+          calc.discountPercent,
+          payableAmountRub,
+          appliedPromoCode,
+          calc.promoDiscountRub,
+          invoiceNumber,
+          JSON.stringify(reqPayload),
+          JSON.stringify({
+            tariffName: tariff.name,
+            promoCode: appliedPromoCode,
+            promoDiscountPercent,
+            note: 'Awaiting bank settlement confirmation',
+          }),
+        ]
+      );
+    });
 
     return {
       ok: true,
@@ -148,7 +194,9 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
         tariffId: calc.tariffId,
         periodMonths: calc.months,
         discountPercent: calc.discountPercent,
-        amountRub: calc.finalPriceRub,
+        amountRub: payableAmountRub,
+        promoCode: appliedPromoCode || undefined,
+        promoDiscountRub: calc.promoDiscountRub || undefined,
         paymentMethod: 'invoice',
         provider: 'manual_invoice',
         status: 'pending',
@@ -177,7 +225,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
   const paymentId = `pay-${uuidv4()}`;
   const idempotenceKey = uuidv4();
   const authHeader = 'Basic ' + Buffer.from(`${shopId}:${secretKey}`).toString('base64');
-  const amountFormatted = calc.finalPriceRub.toFixed(2);
+  const amountFormatted = payableAmountRub.toFixed(2);
   const returnUrl = input.returnUrl || 'http://localhost:3000/app?billing=return';
 
   const payload: Record<string, any> = {
@@ -196,6 +244,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
       organization_id: input.organizationId,
       tariff_id: calc.tariffId,
       period_months: String(calc.months),
+      promo_code: appliedPromoCode || '',
     },
   };
 
@@ -229,25 +278,37 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
     const confirmationUrl = data.confirmation?.confirmation_url || undefined;
     const providerPaymentId = String(data.id);
 
-    await db.query(
-      `INSERT INTO payments (
-         id, organization_id, user_id, tariff_id, period_months, discount_percent,
-         amount_rub, payment_method, provider, provider_payment_id, status, confirmation_url, metadata
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'yookassa', $9, 'pending', $10, $11)`,
-      [
-        paymentId,
-        input.organizationId,
-        input.userId,
-        calc.tariffId,
-        calc.months,
-        calc.discountPercent,
-        calc.finalPriceRub,
-        input.paymentMethod,
-        providerPaymentId,
-        confirmationUrl || null,
-        JSON.stringify({ idempotenceKey }),
-      ]
-    );
+    await db.transaction(async client => {
+      if (appliedPromoId) {
+        await client.query(
+          `UPDATE promo_codes
+           SET used_count = used_count + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND is_active = TRUE AND (max_uses IS NULL OR used_count < max_uses)`,
+          [appliedPromoId]
+        );
+      }
+      await client.query(
+        `INSERT INTO payments (
+           id, organization_id, user_id, tariff_id, period_months, discount_percent,
+           amount_rub, promo_code, promo_discount_rub, payment_method, provider, provider_payment_id, status, confirmation_url, metadata
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'yookassa', $11, 'pending', $12, $13)`,
+        [
+          paymentId,
+          input.organizationId,
+          input.userId,
+          calc.tariffId,
+          calc.months,
+          calc.discountPercent,
+          payableAmountRub,
+          appliedPromoCode,
+          calc.promoDiscountRub,
+          input.paymentMethod,
+          providerPaymentId,
+          confirmationUrl || null,
+          JSON.stringify({ idempotenceKey, promoCode: appliedPromoCode }),
+        ]
+      );
+    });
 
     return {
       ok: true,
@@ -256,7 +317,7 @@ export async function createCheckout(input: CreateCheckoutInput): Promise<Checko
         tariffId: calc.tariffId,
         periodMonths: calc.months,
         discountPercent: calc.discountPercent,
-        amountRub: calc.finalPriceRub,
+        amountRub: payableAmountRub,
         paymentMethod: input.paymentMethod,
         provider: 'yookassa',
         status: 'pending',

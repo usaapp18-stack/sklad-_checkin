@@ -1,0 +1,61 @@
+# ============================================================================
+# SKLADIN — Nginx Reverse Proxy для Beget Cloud VPS (Node.js 22 + PM2)
+# ============================================================================
+# Скопируйте в /etc/nginx/sites-available/skladin
+# Замените `example.ru` и путь `/var/www/skladin` под ваш сервер.
+# Затем активируйте сайт и выпустите SSL:
+#   sudo ln -s /etc/nginx/sites-available/skladin /etc/nginx/sites-enabled/
+#   sudo nginx -t && sudo systemctl reload nginx
+#   sudo certbot --nginx -d example.ru -d www.example.ru
+# ============================================================================
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name example.ru www.example.ru;
+
+    client_max_body_size 10m;
+
+    # Заголовки безопасности (камера и геолокация разрешены для QR-чекина и GPS)
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(self), camera=(self), microphone=()" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+
+    # Gzip-сжатие статики и JSON
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript application/xml image/svg+xml;
+
+    # 1. Полная блокировка секретов, БД, бэкенд-файлов и конфигов
+    location ~* ^/(\.env|\.git|data/|server/|scripts/|deploy/|migrations/|php_api/|node_modules/) {
+        return 403;
+    }
+    location ~* \.(sqlite|sqlite-wal|sqlite-shm|db|sql|log|bak|env|cjs|py|ts|sh|service)$ {
+        return 403;
+    }
+
+    # 2. Быстрая отдача хэшированной статики Vite напрямую с диска
+    location /assets/ {
+        alias /var/www/skladin/dist/assets/;
+        expires 30d;
+        add_header Cache-Control "public, max-age=2592000, immutable";
+        try_files $uri =404;
+    }
+
+    # 3. Проксирование всех остальных маршрутов (SPA, /api/*, /robots.txt, /sitemap.xml, /health) в Node.js
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+}

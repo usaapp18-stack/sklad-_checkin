@@ -124,6 +124,7 @@ export interface AppContextType {
     timezone?: string;
   }) => Promise<LoginResult>;
   refreshOrganization: () => Promise<void>;
+  refreshAuth: (overrideToken?: string, overrideCsrf?: string) => Promise<void>;
   refreshData: () => Promise<void>;
 
   // Staff Management
@@ -712,6 +713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             orgRole: data.user.org_role || null,
             organization: data.user.organization || null,
             subscription: data.user.subscription || null,
+            platformRole: data.user.platform_role || null,
             locations: data.user.locations,
             position: data.user.position,
             payType: data.user.pay_type,
@@ -822,6 +824,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         orgRole: user.org_role || null,
         organization: user.organization || null,
         subscription: user.subscription || null,
+        platformRole: user.platform_role || null,
         locations: user.locations,
         position: user.position,
         payType: user.pay_type,
@@ -980,6 +983,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         orgRole: user.org_role || null,
         organization: user.organization || null,
         subscription: user.subscription || null,
+        platformRole: user.platform_role || null,
         locations: user.locations || [],
         position: user.position,
         payType: user.pay_type,
@@ -995,6 +999,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err?.message || 'Ошибка сети при регистрации' };
     }
   };
+
+  const refreshAuth = useCallback(async (overrideToken?: string, overrideCsrf?: string) => {
+    try {
+      if (overrideToken) {
+        setSessionToken(overrideToken);
+        localStorage.setItem('pvz_session_token', overrideToken);
+      }
+      if (overrideCsrf) {
+        setCsrfToken(overrideCsrf);
+        localStorage.setItem('pvz_csrf', overrideCsrf);
+      }
+      const activeToken =
+        overrideToken || sessionToken || (typeof window !== 'undefined' ? localStorage.getItem('pvz_session_token') : null);
+      const headers: Record<string, string> = {};
+      if (activeToken) headers['Authorization'] = `Bearer ${activeToken}`;
+      const res = await fetch('/api/v1/auth/me', { headers, credentials: 'include' });
+      const { ok, data } = await safeJson(res);
+      if (ok && data?.success && data.user) {
+        const orgId = data.user.organization_id || null;
+        setAuthSession({
+          role: data.user.role,
+          staffId: data.user.id,
+          name: data.user.name,
+          login: data.user.login,
+          email: data.user.email,
+          phone: data.user.phone,
+          organizationId: orgId,
+          orgRole: data.user.org_role || null,
+          organization: data.user.organization || null,
+          subscription: data.user.subscription || null,
+          platformRole: data.user.platform_role || null,
+          locations: data.user.locations,
+          position: data.user.position,
+          payType: data.user.pay_type,
+          hourlyRate: data.user.hourly_rate,
+          shiftRate: data.user.shift_rate,
+          nightRate: data.user.night_rate,
+          isPartTime: data.user.is_part_time,
+          isSenior: data.user.is_senior,
+          telegramUsername: data.user.telegram_username,
+        });
+        if (data.csrfToken) {
+          setCsrfToken(data.csrfToken);
+          localStorage.setItem('pvz_csrf', data.csrfToken);
+        }
+        setAuthStatus('AUTHENTICATED');
+      }
+    } catch (err) {
+      console.warn('[AppContext] refreshAuth error:', err);
+    }
+  }, [sessionToken]);
 
   const createOrganization = async (payload: {
     name: string;
@@ -2776,6 +2831,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createOrganization,
         updateOrganization,
         refreshOrganization,
+        refreshAuth,
         refreshData: () => refreshData(),
         warehousePositions,
         fetchWarehousePositions,

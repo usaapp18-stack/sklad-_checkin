@@ -3,11 +3,14 @@ import { z } from 'zod';
 import { db } from '../db/index';
 import { requireAuth, requireManager, requireOrganization } from '../middleware/auth';
 import {
-  BILLING_PERIODS,
-  TARIFF_PLANS,
   isValidTariffId,
   normalizeBillingPeriod,
 } from '../../src/config/tariffs';
+import {
+  calculateLiveTariffPrice,
+  getLivePricingConfig,
+  validatePromoCode,
+} from '../services/pricing';
 import {
   createCheckout,
   getPaymentProvidersStatus,
@@ -22,14 +25,52 @@ import { logAudit } from '../services/audit';
 
 export const billingRouter = Router();
 
-// GET /api/v1/billing/plans (Public tariff & period metadata)
-billingRouter.get('/plans', (_req: Request, res: Response): void => {
-  res.json({
-    success: true,
-    plans: TARIFF_PLANS,
-    periods: BILLING_PERIODS,
-    providers: getPaymentProvidersStatus(),
-  });
+// GET /api/v1/billing/plans (Public live tariff & period metadata)
+billingRouter.get('/plans', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const livePricing = await getLivePricingConfig();
+    res.json({
+      success: true,
+      plans: livePricing.plans,
+      periods: livePricing.periods,
+      discounts: livePricing.discounts,
+      providers: getPaymentProvidersStatus(),
+    });
+  } catch (err) {
+    console.error('[Billing] Plans fetch error:', err);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Ошибка загрузки тарифов' } });
+  }
+});
+
+// POST /api/v1/billing/validate-promo
+billingRouter.post('/validate-promo', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { code, tariffId, periodMonths } = req.body || {};
+    const promo = await validatePromoCode(code);
+    if (!promo.valid) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_PROMO', message: promo.reason || 'Промокод недействителен' },
+      });
+      return;
+    }
+
+    const cleanTariff = isValidTariffId(tariffId) ? tariffId : 'business';
+    const cleanPeriod = normalizeBillingPeriod(periodMonths || 3);
+    const calc = await calculateLiveTariffPrice(cleanTariff, cleanPeriod, promo.discountPercent);
+
+    res.json({
+      success: true,
+      promo: {
+        code: promo.code,
+        discountPercent: promo.discountPercent,
+      },
+      calculation: calc,
+    });
+  } catch (err) {
+    console.error('[Billing] Validate promo error:', err);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Ошибка проверки промокода' } });
+  }
 });
 
 // GET /api/v1/billing/subscription
@@ -85,6 +126,7 @@ const checkoutSchema = z.object({
   tariffId: z.enum(['start', 'business', 'maximum']),
   periodMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]),
   paymentMethod: z.enum(['card', 'sbp', 'invoice', 'yandex_split']),
+  promoCode: z.string().max(64).optional(),
   returnUrl: z.string().optional(),
   companyRequisites: z
     .object({
@@ -110,7 +152,7 @@ billingRouter.post('/checkout', requireManager, requireOrganization, async (req:
 
     const orgId = req.user!.organizationId!;
     const orgName = req.user!.organization?.name || 'Организация SKLADIN';
-    const { tariffId, periodMonths, paymentMethod, returnUrl, companyRequisites } = parse.data;
+    const { tariffId, periodMonths, paymentMethod, promoCode, returnUrl, companyRequisites } = parse.data;
 
     const result = await createCheckout({
       organizationId: orgId,
@@ -120,13 +162,14 @@ billingRouter.post('/checkout', requireManager, requireOrganization, async (req:
       tariffId,
       periodMonths,
       paymentMethod,
+      promoCode,
       returnUrl,
       companyRequisites,
     });
 
     if (!result.ok) {
       const status =
-        result.code === 'DOWNGRADE_BLOCKED'
+        result.code === 'DOWNGRADE_BLOCKED' || result.code === 'INVALID_PROMO'
           ? 400
           : result.code === 'PROVIDER_NOT_CONFIGURED'
           ? 503
@@ -142,6 +185,7 @@ billingRouter.post('/checkout', requireManager, requireOrganization, async (req:
       tariffId,
       periodMonths,
       paymentMethod,
+      promoCode: promoCode || null,
       amountRub: result.payment!.amountRub,
     });
 

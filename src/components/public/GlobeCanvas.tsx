@@ -168,7 +168,7 @@ export const GlobeCanvas: React.FC<GlobeCanvasProps> = ({ stateRef }) => {
       let originX: number;
       let originY: number;
       if (isPortrait) {
-        unitScale = (1.25 * vw) / 800;
+        unitScale = Math.min(1.25 * vw, cssH * 1.38) / 800;
         originX = vw - 1440 * unitScale;
         originY = 16 - 130 * unitScale;
       } else {

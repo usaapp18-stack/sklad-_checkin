@@ -249,8 +249,17 @@ export interface BillingPaymentItem {
   paidAt?: string;
 }
 
+export type PlatformRole =
+  | 'super_admin'
+  | 'admin'
+  | 'manager'
+  | 'support'
+  | 'content_manager'
+  | 'pricing_manager';
+
 export interface AuthSession {
   role: 'manager' | 'employee';
+  platformRole?: PlatformRole | null;
   staffId?: string;
   name: string;
   login: string;
@@ -269,6 +278,38 @@ export interface AuthSession {
   isPartTime?: boolean;
   isSenior?: boolean;
   telegramUsername?: string;
+}
+
+export interface SupportMessageItem {
+  id: string;
+  ticketId: string;
+  authorUserId?: string | null;
+  authorType: 'client' | 'admin';
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface SupportTicketItem {
+  id: string;
+  organizationId?: string | null;
+  organizationName?: string | null;
+  userId?: string | null;
+  contactLeadId?: string | null;
+  requesterName: string;
+  requesterContact: string;
+  topic: string;
+  source: 'app' | 'contacts';
+  status: 'new' | 'in_progress' | 'answered' | 'closed';
+  unreadForAdmin: boolean;
+  unreadForClient: boolean;
+  assignedAdminId?: string | null;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lastMessagePreview?: string;
+  messagesCount?: number;
+  messages?: SupportMessageItem[];
 }
 
 export interface ApplicationRequest {

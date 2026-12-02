@@ -1,20 +1,25 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { Bell, User, ShieldCheck, LogOut, CreditCard } from 'lucide-react';
+import { Bell, User, ShieldCheck, LogOut, CreditCard, LifeBuoy, SlidersHorizontal } from 'lucide-react';
 import { formatDisplayDate } from '../utils/time';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useAppBadge } from '../hooks/useAppBadge';
 import { BrandLogo } from './common/BrandLogo';
+import { navigate } from '../utils/router';
 
 interface HeaderProps {
   onOpenNotifications: () => void;
   onOpenUserSwitcher: () => void;
+  onOpenSupport?: () => void;
+  supportUnreadCount?: number;
   onAfterLogout?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   onOpenUserSwitcher,
+  onOpenSupport,
+  supportUnreadCount = 0,
   onAfterLogout,
 }) => {
   const {
@@ -93,6 +98,19 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Action buttons & User info */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
 
+            {/* Platform Owner Console shortcut (ONLY for platformRole users) */}
+            {authSession?.platformRole && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#2f63ff] hover:bg-[#1f4fe0] rounded transition-colors cursor-pointer whitespace-nowrap"
+                title="Панель администратора платформы SKLADIN"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Админка</span>
+              </button>
+            )}
+
             {/* Manager Subscription / Tariff trigger */}
             {currentRole === 'manager' && subscription && subscription.status !== 'demo' && (
               <button
@@ -103,6 +121,24 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <CreditCard className="w-3.5 h-3.5 text-[#2f63ff]" />
                 <span>{subscription.status === 'trial' ? 'Триал' : subscription.tariffName}</span>
+              </button>
+            )}
+
+            {/* Support Desk Button */}
+            {onOpenSupport && (
+              <button
+                type="button"
+                onClick={onOpenSupport}
+                className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-200 hover:text-white bg-white/6 hover:bg-white/12 rounded transition-colors cursor-pointer border border-white/12 whitespace-nowrap"
+                title="Написать в поддержку SKLADIN"
+              >
+                <LifeBuoy className="w-3.5 h-3.5 text-[#a9bcff]" />
+                <span className="hidden lg:inline">Поддержка</span>
+                {supportUnreadCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 bg-[#2f63ff] text-white text-[10px] font-mono font-bold rounded flex items-center justify-center tabular-nums">
+                    {supportUnreadCount}
+                  </span>
+                )}
               </button>
             )}
 

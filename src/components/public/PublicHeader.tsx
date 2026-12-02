@@ -10,14 +10,19 @@ interface PublicHeaderProps {
   onScrollTop?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
-const NAV_ITEMS = [
-  { label: 'О СЕРВИСЕ', href: '/#about', isAnchor: true, anchorId: 'about' },
-  { label: 'МОДУЛИ', href: '/#services', isAnchor: true, anchorId: 'services' },
-  { label: 'ВОЗМОЖНОСТИ', href: '/features', isAnchor: false },
-  { label: 'ТАРИФЫ', href: '/pricing', isAnchor: false },
-  { label: 'ДЕМО', href: '/demo', isAnchor: false },
-  { label: 'FAQ', href: '/faq', isAnchor: false },
-  { label: 'КОНТАКТЫ', href: '/contacts', isAnchor: false },
+interface NavItem {
+  label: string;
+  href: string;
+  isAnchor?: boolean;
+  anchorId?: string;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { label: 'ВОЗМОЖНОСТИ', href: '/features' },
+  { label: 'ТАРИФЫ', href: '/pricing' },
+  { label: 'ДЕМО', href: '/demo' },
+  { label: 'О КОМПАНИИ', href: '/about' },
+  { label: 'КОНТАКТЫ', href: '/contacts' },
 ];
 
 export const PublicHeader: React.FC<PublicHeaderProps> = ({
@@ -69,7 +74,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
   return (
     <>
       <header className="fixed top-0 left-0 right-0 z-50 bg-white/95 backdrop-blur-md border-b border-[#d9dbe0] shadow-2xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-6">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-6">
           {/* Brand Logo + SKLADIN wordmark (matching ЛК Header font) */}
           <a
             href="/"
@@ -82,15 +87,15 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                 navigate('/');
               }
             }}
-            className="inline-flex items-center gap-2.5 group shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-2 sm:gap-2.5 group shrink-0 whitespace-nowrap"
             aria-label="SKLADIN — Главная"
           >
-            <BrandLogo className="w-7 h-7 shrink-0" />
-            <BrandWord className="text-xl text-[#111111] leading-none" />
+            <BrandLogo className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />
+            <BrandWord className="text-lg sm:text-xl text-[#111111] leading-none" />
           </a>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-6 text-xs font-bold tracking-wider text-[#0c2766]" aria-label="Основная навигация">
+          <nav className="hidden lg:flex items-center gap-6 xl:gap-8 text-xs font-bold tracking-wider text-[#0c2766]" aria-label="Основная навигация">
             {NAV_ITEMS.map(item => {
               const active = !item.isAnchor && currentPath === item.href;
               return (
@@ -109,7 +114,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           </nav>
 
           {/* Right Actions */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <a
               href={isAuthenticated ? '/app' : '/login'}
               onClick={handleAuthClick}
@@ -124,7 +129,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
             <a
               href="/register"
               onClick={handleRegisterClick}
-              className="inline-flex items-center justify-center min-h-[38px] text-xs font-bold bg-[#2f63ff] hover:bg-[#1f4fe0] text-white px-4 py-2 rounded-full shadow-sm transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[38px] text-[11px] sm:text-xs font-bold bg-[#2f63ff] hover:bg-[#1f4fe0] text-white px-3 sm:px-4 py-2 rounded-full shadow-sm transition-colors whitespace-nowrap"
             >
               7 ДНЕЙ БЕСПЛАТНО
             </a>

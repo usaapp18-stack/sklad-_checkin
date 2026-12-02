@@ -15,6 +15,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrganizationOnboarding } from './components/app/OrganizationOnboarding';
 import { TrialAndSubscriptionBanner } from './components/app/TrialAndSubscriptionBanner';
 import { BillingModal } from './components/app/BillingModal';
+import { SupportModal } from './components/app/SupportModal';
+import { AdminApp } from './components/admin/AdminApp';
 import { PublicLayout } from './components/public/PublicLayout';
 import { HomePage } from './pages/public/HomePage';
 import { FeaturesPage } from './pages/public/FeaturesPage';
@@ -39,11 +41,30 @@ const WorkspaceApp: React.FC = () => {
     currentRole,
     billingModalOpen,
     setBillingModalOpen,
+    apiFetch,
   } = useApp();
 
   const [isUserSwitcherOpen, setIsUserSwitcherOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isRegistrationOpen, setIsRegistrationOpen] = useState(false);
+  const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [supportUnreadCount, setSupportUnreadCount] = useState(0);
+
+  useEffect(() => {
+    if (!authSession) return;
+    let cancelled = false;
+    apiFetch('/api/v1/support/tickets')
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data?.success) {
+          setSupportUnreadCount(Number(data.unreadCount || 0));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authSession?.staffId, apiFetch]);
 
   useEffect(() => {
     if (authStatus === 'UNAUTHENTICATED' && !authSession) {
@@ -89,10 +110,12 @@ const WorkspaceApp: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen min-h-[100dvh] bg-[#f7f9ff] text-[#111111] flex flex-col overflow-x-hidden max-w-full selection:bg-[#2f63ff] selection:text-white">
+    <div className="min-h-screen min-h-[100dvh] bg-[#f7f9ff] text-[#111111] flex flex-col overflow-x-clip max-w-full selection:bg-[#2f63ff] selection:text-white">
       <Header
         onOpenNotifications={() => setIsNotificationsOpen(true)}
         onOpenUserSwitcher={() => setIsUserSwitcherOpen(true)}
+        onOpenSupport={() => setIsSupportOpen(true)}
+        supportUnreadCount={supportUnreadCount}
         onAfterLogout={() => navigate('/', { replace: true })}
       />
 
@@ -123,6 +146,12 @@ const WorkspaceApp: React.FC = () => {
         onClose={() => setBillingModalOpen(false)}
       />
 
+      <SupportModal
+        isOpen={isSupportOpen}
+        onClose={() => setIsSupportOpen(false)}
+        onUnreadChange={setSupportUnreadCount}
+      />
+
       <OfflineIndicator />
     </div>
   );
@@ -144,6 +173,14 @@ const RootRouter: React.FC = () => {
       navigate('/app', { replace: true });
     }
   }, [authStatus, authSession, pathname]);
+
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    return (
+      <ErrorBoundary fallbackTitle="Ошибка в панели администратора">
+        <AdminApp />
+      </ErrorBoundary>
+    );
+  }
 
   if (pathname === '/app' || pathname.startsWith('/app/')) {
     return (

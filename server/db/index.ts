@@ -33,12 +33,20 @@ export class DatabaseService {
 
       try {
         console.log('[DB] Connecting to PostgreSQL database...');
+        const isLocalPg =
+          dbUrl.includes('localhost') ||
+          dbUrl.includes('127.0.0.1') ||
+          dbUrl.includes('::1');
+        const forceSsl = process.env.DB_SSL === 'true' || dbUrl.includes('sslmode=require');
+        const disableSsl = process.env.DB_SSL === 'false' || dbUrl.includes('sslmode=disable');
+        const useSsl = forceSsl || (isProd && !isLocalPg && !disableSsl);
+
         this.pgPool = new pg.Pool({
           connectionString: dbUrl,
           max: 20,
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 5000,
-          ssl: isProd && !dbUrl.includes('localhost') ? { rejectUnauthorized: false } : undefined,
+          ssl: useSsl ? { rejectUnauthorized: false } : undefined,
         });
 
         // Test connection
@@ -74,7 +82,10 @@ export class DatabaseService {
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
-    const dbPath = path.join(dataDir, 'pvz_relational.sqlite');
+    const dbPath = process.env.SQLITE_PATH
+      ? path.resolve(process.env.SQLITE_PATH)
+      : path.join(dataDir, 'pvz_relational.sqlite');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     this.openSqliteWithRecovery(dbPath);
     this.isPostgres = false;
     this.initialized = true;
@@ -806,6 +817,13 @@ export class DatabaseService {
       'ALTER TABLE shift_swaps ADD COLUMN organization_id TEXT;',
       'ALTER TABLE scheduled_notifications ADD COLUMN organization_id TEXT;',
       'ALTER TABLE push_subscriptions ADD COLUMN organization_id TEXT;',
+      'ALTER TABLE users ADD COLUMN platform_role TEXT;',
+      'ALTER TABLE payments ADD COLUMN promo_code TEXT;',
+      'ALTER TABLE payments ADD COLUMN promo_discount_rub REAL DEFAULT 0;',
+      'ALTER TABLE audit_logs ADD COLUMN category TEXT;',
+      'ALTER TABLE audit_logs ADD COLUMN old_value TEXT;',
+      'ALTER TABLE audit_logs ADD COLUMN new_value TEXT;',
+      'ALTER TABLE audit_logs ADD COLUMN admin_user_id TEXT;',
     ];
     for (const sql of saasAlterCols) {
       try {
@@ -814,9 +832,64 @@ export class DatabaseService {
     }
 
     this.sqliteDb.exec(`
+      CREATE TABLE IF NOT EXISTS pricing_history (
+        id TEXT PRIMARY KEY,
+        admin_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        tariff_id TEXT,
+        change_type TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT,
+        note TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS promo_codes (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        discount_percent INTEGER NOT NULL,
+        expires_at TEXT,
+        max_uses INTEGER,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS support_tickets (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT REFERENCES organizations(id) ON DELETE SET NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        contact_lead_id TEXT,
+        requester_name TEXT NOT NULL,
+        requester_contact TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'app',
+        status TEXT NOT NULL DEFAULT 'new',
+        unread_for_admin INTEGER NOT NULL DEFAULT 1,
+        unread_for_client INTEGER NOT NULL DEFAULT 0,
+        assigned_admin_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        last_message_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS support_messages (
+        id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+        author_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        author_type TEXT NOT NULL DEFAULT 'client',
+        author_name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    this.sqliteDb.exec(`
       CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
       CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
       CREATE INDEX IF NOT EXISTS idx_users_active_org ON users(active_organization_id);
+      CREATE INDEX IF NOT EXISTS idx_users_platform_role ON users(platform_role);
       CREATE INDEX IF NOT EXISTS idx_org_members_org ON organization_members(organization_id);
       CREATE INDEX IF NOT EXISTS idx_org_members_user ON organization_members(user_id);
       CREATE INDEX IF NOT EXISTS idx_locations_org ON locations(organization_id);
@@ -825,6 +898,13 @@ export class DatabaseService {
       CREATE INDEX IF NOT EXISTS idx_notifications_org ON notifications(organization_id);
       CREATE INDEX IF NOT EXISTS idx_shift_swaps_org_date ON shift_swaps(organization_id, date);
       CREATE INDEX IF NOT EXISTS idx_payments_org ON payments(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_promo_codes_code ON promo_codes(code);
+      CREATE INDEX IF NOT EXISTS idx_support_tickets_status ON support_tickets(status);
+      CREATE INDEX IF NOT EXISTS idx_support_tickets_org ON support_tickets(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_support_tickets_lead ON support_tickets(contact_lead_id);
+      CREATE INDEX IF NOT EXISTS idx_support_messages_ticket ON support_messages(ticket_id);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
     `);
   }
 
@@ -833,23 +913,24 @@ export class DatabaseService {
       await this.query(
         `INSERT INTO tariffs (id, name, max_locations, max_staff, monthly_price_rub, features_config, is_active)
          VALUES ($1, $2, $3, $4, $5, $6, TRUE)
-         ON CONFLICT (id) DO UPDATE SET
-           name = EXCLUDED.name,
-           max_locations = EXCLUDED.max_locations,
-           max_staff = EXCLUDED.max_staff,
-           monthly_price_rub = EXCLUDED.monthly_price_rub,
-           features_config = EXCLUDED.features_config,
-           is_active = TRUE`,
+         ON CONFLICT (id) DO NOTHING`,
         [
           plan.id,
           plan.name,
           plan.maxLocations,
           plan.maxStaff,
           plan.monthlyPriceRub,
-          JSON.stringify({ subtitle: plan.subtitle }),
+          JSON.stringify({ subtitle: plan.subtitle, scaleNote: plan.scaleNote }),
         ]
       );
     }
+
+    await this.query(
+      `INSERT INTO settings (key, value)
+       VALUES ('platform_period_discounts', $1)
+       ON CONFLICT (key) DO NOTHING`,
+      [JSON.stringify({ 1: 0, 3: 5, 6: 10, 12: 15 })]
+    );
   }
 
   // Seed default data if tables are empty
@@ -874,6 +955,30 @@ export class DatabaseService {
     } else {
       // Ensure name is updated to warehouse supervisor
       await this.query("UPDATE users SET name = 'Начальник склада (Admin)' WHERE role = 'manager' AND name LIKE '%Руководитель ПВЗ%'");
+    }
+
+    // 3. Optional env-configured Platform Super Admin bootstrap (no hardcoded credentials)
+    const platformEmail = (process.env.PLATFORM_ADMIN_EMAIL || '').trim().toLowerCase();
+    const platformPass = (process.env.PLATFORM_ADMIN_PASSWORD || '').trim();
+    if (platformEmail) {
+      const existingPlatform = await this.query<{ id: string }>(
+        'SELECT id FROM users WHERE LOWER(COALESCE(email, \'\')) = LOWER($1) OR LOWER(login) = LOWER($1) LIMIT 1',
+        [platformEmail]
+      );
+      if (existingPlatform.rows.length > 0) {
+        await this.query(
+          "UPDATE users SET platform_role = 'super_admin', updated_at = CURRENT_TIMESTAMP WHERE id = $1",
+          [existingPlatform.rows[0].id]
+        );
+      } else if (platformPass.length >= 6) {
+        const salt = bcrypt.genSaltSync(10);
+        const passwordHash = bcrypt.hashSync(platformPass, salt);
+        await this.query(
+          `INSERT INTO users (id, login, email, password_hash, name, role, platform_role, status, is_part_time)
+           VALUES ($1, $2, $2, $3, 'Владелец платформы SKLADIN', 'manager', 'super_admin', 'active', FALSE)`,
+          [`adm-${uuidv4()}`, platformEmail, passwordHash]
+        );
+      }
     }
   }
 
@@ -998,6 +1103,46 @@ export class DatabaseService {
           [`subh-${uuidv4()}`, DEFAULT_LEGACY_ORG_ID, subId]
         );
       }
+      // Sync any legacy contact_leads into support_tickets so /contacts leads appear in /admin/ support
+      const unlinkedLeads = await this.query<{
+        id: string;
+        name: string;
+        contact: string;
+        topic: string;
+        message: string;
+        status: string;
+        created_at: string;
+      }>(
+        `SELECT cl.id, cl.name, cl.contact, cl.topic, cl.message, cl.status, cl.created_at
+         FROM contact_leads cl
+         LEFT JOIN support_tickets st ON st.contact_lead_id = cl.id
+         WHERE st.id IS NULL`
+      );
+      for (const lead of unlinkedLeads.rows) {
+        const ticketId = `tkt-${uuidv4()}`;
+        const mappedStatus = lead.status === 'closed' ? 'closed' : 'new';
+        await this.query(
+          `INSERT INTO support_tickets (
+             id, contact_lead_id, requester_name, requester_contact, topic, source, status,
+             unread_for_admin, unread_for_client, last_message_at, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, 'contacts', $6, $7, FALSE, $8, $8, $8)`,
+          [
+            ticketId,
+            lead.id,
+            lead.name,
+            lead.contact,
+            lead.topic,
+            mappedStatus,
+            mappedStatus === 'new',
+            lead.created_at || new Date().toISOString(),
+          ]
+        );
+        await this.query(
+          `INSERT INTO support_messages (id, ticket_id, author_user_id, author_type, author_name, body, created_at)
+           VALUES ($1, $2, NULL, 'client', $3, $4, $5)`,
+          [`tmsg-${uuidv4()}`, ticketId, lead.name, lead.message, lead.created_at || new Date().toISOString()]
+        );
+      }
     } catch (err) {
       console.warn('[DB] SaaS migration backfill warning:', err);
     }
@@ -1015,24 +1160,29 @@ export class DatabaseService {
 
     if (this.sqliteDb) {
       let sqliteSql = sql;
+      const expandedParams: any[] = [];
       if (params.length > 0) {
         sqliteSql = sql.replace(/\$(\d+)/g, (match, num) => {
           const idx = parseInt(num, 10);
-          return idx >= 1 && idx <= params.length ? '?' : match;
+          if (idx >= 1 && idx <= params.length) {
+            const val = params[idx - 1];
+            expandedParams.push(typeof val === 'boolean' ? (val ? 1 : 0) : val);
+            return '?';
+          }
+          return match;
         });
       }
-      const cleanParams = params.map(p => (typeof p === 'boolean' ? (p ? 1 : 0) : p));
 
       const trimmed = sqliteSql.trim().toUpperCase();
       const isSelect = trimmed.startsWith('SELECT') || trimmed.startsWith('PRAGMA');
 
       if (isSelect) {
         const stmt = this.sqliteDb.prepare(sqliteSql);
-        const rows = stmt.all(...cleanParams) as T[];
+        const rows = stmt.all(...expandedParams) as T[];
         return { rows };
       } else {
         const stmt = this.sqliteDb.prepare(sqliteSql);
-        stmt.run(...cleanParams);
+        stmt.run(...expandedParams);
         return { rows: [] };
       }
     }
@@ -1105,6 +1255,44 @@ export class DatabaseService {
       this.sqliteDb = null;
     }
     this.initialized = false;
+  }
+
+  async restoreSqliteFile(backupFilePath: string): Promise<void> {
+    if (this.isPostgres) {
+      throw new Error('SQLite file restore is only supported when running on SQLite');
+    }
+    const dataDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    const targetPath = path.join(dataDir, 'pvz_relational.sqlite');
+
+    // Verify integrity of the backup file before touching active DB
+    const probe = new DatabaseSync(backupFilePath);
+    try {
+      const check = probe.prepare('PRAGMA integrity_check(1);').get() as { integrity_check?: string } | undefined;
+      if (check?.integrity_check !== 'ok') {
+        throw new Error('Файл резервной копии повреждён и не прошёл проверку целостности SQLite');
+      }
+    } finally {
+      try {
+        probe.close();
+      } catch {}
+    }
+
+    await this.close();
+
+    for (const suffix of ['-wal', '-shm']) {
+      const stale = `${targetPath}${suffix}`;
+      if (fs.existsSync(stale)) {
+        try {
+          fs.unlinkSync(stale);
+        } catch {}
+      }
+    }
+
+    fs.copyFileSync(backupFilePath, targetPath);
+    await this.init();
   }
 }
 

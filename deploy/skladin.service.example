@@ -1,0 +1,32 @@
+# Альтернатива PM2: запуск SKLADIN через systemd на Ubuntu / Debian VPS Бегет
+# 1. Скопируйте в /etc/systemd/system/skladin.service
+# 2. Проверьте пути WorkingDirectory и EnvironmentFile
+# 3. Запустите:
+#    sudo systemctl daemon-reload
+#    sudo systemctl enable --now skladin
+#    sudo systemctl status skladin
+
+[Unit]
+Description=SKLADIN Full-Stack Node.js Server
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/skladin
+EnvironmentFile=/var/www/skladin/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /var/www/skladin/server.js
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=skladin
+
+# Ограничения и безопасность процесса
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

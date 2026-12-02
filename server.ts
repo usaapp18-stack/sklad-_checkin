@@ -27,6 +27,9 @@ import { availabilityRouter } from './server/routes/availability';
 import { schedulesRouter } from './server/routes/schedules';
 import { goalsRouter } from './server/routes/goals';
 import { paybackRouter } from './server/routes/payback';
+import { supportRouter } from './server/routes/support';
+import { adminRouter } from './server/routes/admin';
+import { getLivePricingConfig } from './server/services/pricing';
 import { schedulerService } from './server/services/scheduler';
 import { SEO_META_BY_PATH } from './src/config/site';
 
@@ -43,9 +46,10 @@ app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  const allowIframe = isDev || process.env.ALLOW_IFRAME === 'true';
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors *;"
+    `default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors ${allowIframe ? '*' : "'self'"};`
   );
 
   if (!isDev) {
@@ -58,10 +62,35 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 
+const allowedCorsOrigins = new Set<string>(
+  [
+    process.env.APP_URL,
+    ...(process.env.CORS_ORIGINS || '').split(','),
+  ]
+    .map(v => (v || '').trim().replace(/\/+$/, ''))
+    .filter(v => v.startsWith('http://') || v.startsWith('https://'))
+);
+
 app.use(
-  cors({
-    origin: true,
-    credentials: true,
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin || isDev) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    const cleanOrigin = origin.replace(/\/+$/, '');
+    const forwardedHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim();
+    const requestHost = forwardedHost || req.headers.host;
+    let sameHost = false;
+    try {
+      const parsed = new URL(cleanOrigin);
+      sameHost = Boolean(requestHost && parsed.host === requestHost);
+    } catch {
+      sameHost = false;
+    }
+    if (sameHost || allowedCorsOrigins.has(cleanOrigin)) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    return callback(null, { origin: false });
   })
 );
 
@@ -90,7 +119,19 @@ app.use('/api/v1/payback', paybackRouter);
 app.use('/api/v1/bot', botRouter);
 app.use('/api/v1/telegram', telegramRouter);
 app.use('/api/v1/audit-logs', auditRouter);
+app.use('/api/v1/support', supportRouter);
+app.use('/api/v1/admin', adminRouter);
 app.use('/api/v1/health', healthRouter);
+
+// Dynamic pricing endpoint
+app.get(['/api/pricing', '/api/v1/pricing'], async (_req: Request, res: Response) => {
+  try {
+    const live = await getLivePricingConfig();
+    res.json({ success: true, plans: live.plans, periods: live.periods, discounts: live.discounts });
+  } catch {
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Ошибка загрузки тарифов' } });
+  }
+});
 
 // Fallback aliases without /v1/
 app.use('/api/auth', authRouter);
@@ -112,12 +153,15 @@ app.use('/api/payback', paybackRouter);
 app.use('/api/bot', botRouter);
 app.use('/api/telegram', telegramRouter);
 app.use('/api/audit-logs', auditRouter);
+app.use('/api/support', supportRouter);
+app.use('/api/admin', adminRouter);
 app.use('/api/health', healthRouter);
 app.use('/health', healthRouter);
 
 function getBaseUrl(req: Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
-  const host = req.get('host') || `localhost:${port}`;
+  const forwardedHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim();
+  const host = forwardedHost || req.get('host') || `localhost:${port}`;
   return `${proto}://${host}`;
 }
 
@@ -131,11 +175,11 @@ function escapeHtmlAttr(str: string): string {
 
 function injectRouteSeoAndAnalytics(html: string, req: Request): string {
   const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
-  const metaKey = cleanPath.startsWith('/app') ? '/app' : cleanPath;
+  const metaKey = cleanPath.startsWith('/admin') ? '/admin' : cleanPath.startsWith('/app') ? '/app' : cleanPath;
   const meta = SEO_META_BY_PATH[metaKey] || SEO_META_BY_PATH['/'];
   const baseUrl = getBaseUrl(req);
   const canonicalUrl = `${baseUrl}${cleanPath === '/' ? '' : cleanPath}`;
-  const isNoIndex = cleanPath.startsWith('/app') || cleanPath === '/login';
+  const isNoIndex = cleanPath.startsWith('/app') || cleanPath.startsWith('/admin') || cleanPath === '/login';
 
   const safeTitle = escapeHtmlAttr(meta.title);
   const safeDesc = escapeHtmlAttr(meta.description);
@@ -203,6 +247,8 @@ app.get('/robots.txt', (req: Request, res: Response) => {
       'Allow: /register',
       'Disallow: /app',
       'Disallow: /app/',
+      'Disallow: /admin',
+      'Disallow: /admin/',
       'Disallow: /api/',
       '',
       `Sitemap: ${baseUrl}/sitemap.xml`,
@@ -238,15 +284,6 @@ app.get('/sitemap.xml', (req: Request, res: Response) => {
     .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`);
 });
 
-app.get(['/site_beget.zip', '/app_bundle.zip', '/download'], (_req: Request, res: Response) => {
-  const zipPath = path.resolve(process.cwd(), 'site_beget.zip');
-  if (fs.existsSync(zipPath)) {
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', 'attachment; filename="site_beget.zip"');
-    return res.download(zipPath, 'site_beget.zip');
-  }
-  res.status(404).send('Archive file not found');
-});
 
 async function bootstrap() {
   try {

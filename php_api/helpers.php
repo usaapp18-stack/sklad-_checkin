@@ -164,6 +164,12 @@ function isHttpsRequest(): bool {
     if (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower(trim(explode(',', $_SERVER['HTTP_X_FORWARDED_PROTO'])[0])) === 'https') {
         return true;
     }
+    if (!empty($_SERVER['HTTP_X_FORWARDED_SSL']) && strtolower($_SERVER['HTTP_X_FORWARDED_SSL']) === 'on') {
+        return true;
+    }
+    if (!empty($_SERVER['HTTP_X_SCHEME']) && strtolower($_SERVER['HTTP_X_SCHEME']) === 'https') {
+        return true;
+    }
     if (!empty($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443) {
         return true;
     }
@@ -172,9 +178,15 @@ function isHttpsRequest(): bool {
 
 function getBaseUrl(): string {
     $scheme = isHttpsRequest() ? 'https' : 'http';
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $rawHost = $_SERVER['HTTP_X_FORWARDED_HOST'] ?? ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    if (str_contains($rawHost, ',')) {
+        $rawHost = trim(explode(',', $rawHost)[0]);
+    }
     // Sanitize host header to prevent host-header injection
-    $host = preg_replace('/[^a-zA-Z0-9.\-:\[\]]/', '', $host);
+    $host = preg_replace('/[^a-zA-Z0-9.\-:\[\]]/', '', $rawHost);
+    if ($host === '') {
+        $host = 'localhost';
+    }
     return "{$scheme}://{$host}";
 }
 
@@ -226,24 +238,24 @@ function getTariffPlans(): array {
         [
             'id' => 'start',
             'name' => 'Старт',
-            'subtitle' => 'Для одного склада или ПВЗ с небольшой командой',
+            'subtitle' => 'Для одного склада или ПВЗ с полным сменным составом',
             'maxLocations' => 1,
-            'maxStaff' => 2,
+            'maxStaff' => 6,
             'monthlyPriceRub' => 1900,
         ],
         [
             'id' => 'business',
             'name' => 'Бизнес',
-            'subtitle' => 'Для двух объектов и слаженной смены до 5 человек',
-            'maxLocations' => 2,
-            'maxStaff' => 5,
+            'subtitle' => 'Для сети до 5 точек или крупного склада с командой до 30 человек',
+            'maxLocations' => 5,
+            'maxStaff' => 30,
             'monthlyPriceRub' => 3900,
             'recommended' => true,
         ],
         [
             'id' => 'maximum',
             'name' => 'Максимум',
-            'subtitle' => 'Для сети складов, фулфилмента и крупных команд',
+            'subtitle' => 'Для крупной сети складов, фулфилмента и дарксторов',
             'maxLocations' => 30,
             'maxStaff' => 150,
             'monthlyPriceRub' => 4900,
@@ -256,7 +268,7 @@ function getBillingPeriods(): array {
         ['months' => 1, 'label' => '1 месяц', 'shortLabel' => '1 мес', 'discountPercent' => 0],
         ['months' => 3, 'label' => '3 месяца', 'shortLabel' => '3 мес', 'discountPercent' => 5],
         ['months' => 6, 'label' => '6 месяцев', 'shortLabel' => '6 мес', 'discountPercent' => 10],
-        ['months' => 12, 'label' => '12 месяцев', 'shortLabel' => '12 мес', 'discountPercent' => 20],
+        ['months' => 12, 'label' => '12 месяцев', 'shortLabel' => '12 мес', 'discountPercent' => 15],
     ];
 }
 
@@ -273,7 +285,7 @@ function isValidTariffId($val): bool {
 
 function normalizeBillingPeriod($val): int {
     $n = (int)$val;
-    return in_array($n, [1, 3, 6, 12], true) ? $n : 1;
+    return in_array($n, [1, 3, 6, 12], true) ? $n : 3;
 }
 
 function calculateTariffPrice(string $tariffId, int $months): array {

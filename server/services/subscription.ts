@@ -7,7 +7,10 @@ import {
   isValidTariffId,
   normalizeBillingPeriod,
 } from '../../src/config/tariffs';
+import { getLivePricingConfig } from './pricing';
 import type { OrganizationInfo, SubscriptionInfo, SubscriptionStatus } from '../../src/types';
+
+export type ManualGrantDurationKey = '24h' | '7d' | '1m' | '3m' | '6m' | '12m' | 'lifetime';
 
 export interface QuotaCheckResult {
   allowed: boolean;
@@ -145,7 +148,8 @@ export async function getOrganizationSubscription(organizationId: string): Promi
   }
 
   const tariffId: TariffId = isValidTariffId(row.tariff_id) ? row.tariff_id : 'business';
-  const tariffCfg = TARIFF_BY_ID[tariffId];
+  const livePricing = await getLivePricingConfig();
+  const tariffCfg = livePricing.planById[tariffId] || TARIFF_BY_ID[tariffId];
 
   const endAnchor = status === 'trial' ? row.trial_ends_at : row.current_period_end;
   let daysRemaining: number | undefined;
@@ -207,12 +211,13 @@ export async function getOrganizationUsage(organizationId: string): Promise<{
 }
 
 export async function checkLocationQuota(organizationId: string): Promise<QuotaCheckResult> {
-  const [sub, usage] = await Promise.all([
+  const [sub, usage, livePricing] = await Promise.all([
     getOrganizationSubscription(organizationId),
     getOrganizationUsage(organizationId),
+    getLivePricingConfig(),
   ]);
   const tariffId = sub?.tariffId || 'start';
-  const tariff = TARIFF_BY_ID[tariffId];
+  const tariff = livePricing.planById[tariffId] || TARIFF_BY_ID[tariffId];
   const max = sub?.maxLocations ?? tariff.maxLocations;
   const current = usage.locationsCount;
   const allowed = current < max;
@@ -230,12 +235,13 @@ export async function checkLocationQuota(organizationId: string): Promise<QuotaC
 }
 
 export async function checkStaffQuota(organizationId: string): Promise<QuotaCheckResult> {
-  const [sub, usage] = await Promise.all([
+  const [sub, usage, livePricing] = await Promise.all([
     getOrganizationSubscription(organizationId),
     getOrganizationUsage(organizationId),
+    getLivePricingConfig(),
   ]);
   const tariffId = sub?.tariffId || 'start';
-  const tariff = TARIFF_BY_ID[tariffId];
+  const tariff = livePricing.planById[tariffId] || TARIFF_BY_ID[tariffId];
   const max = sub?.maxStaff ?? tariff.maxStaff;
   const current = usage.staffCount;
   const allowed = current < max;
@@ -256,8 +262,11 @@ export async function validateTariffDowngrade(
   organizationId: string,
   targetTariffId: TariffId
 ): Promise<{ allowed: boolean; reason?: string }> {
-  const target = TARIFF_BY_ID[targetTariffId];
-  const usage = await getOrganizationUsage(organizationId);
+  const [livePricing, usage] = await Promise.all([
+    getLivePricingConfig(),
+    getOrganizationUsage(organizationId),
+  ]);
+  const target = livePricing.planById[targetTariffId] || TARIFF_BY_ID[targetTariffId];
 
   if (usage.locationsCount > target.maxLocations) {
     return {
@@ -423,7 +432,8 @@ export async function activatePaidSubscription(params: {
     );
   }
 
-  const tariffName = TARIFF_BY_ID[params.tariffId].name;
+  const livePricing = await getLivePricingConfig();
+  const tariffName = (livePricing.planById[params.tariffId] || TARIFF_BY_ID[params.tariffId]).name;
   await notifyOrgManagers(
     params.organizationId,
     `Подписка «${tariffName}» активна`,
@@ -431,6 +441,168 @@ export async function activatePaidSubscription(params: {
   );
 
   return getOrganizationSubscription(params.organizationId);
+}
+
+export function computeManualEndDate(durationKey: ManualGrantDurationKey, baseDate: Date): { endIso: string; periodMonths: BillingPeriodMonths; label: string } {
+  switch (durationKey) {
+    case '24h':
+      return { endIso: addDaysIso(baseDate, 1), periodMonths: 1, label: '24 часа' };
+    case '7d':
+      return { endIso: addDaysIso(baseDate, 7), periodMonths: 1, label: '7 дней' };
+    case '1m':
+      return { endIso: addMonthsIso(baseDate, 1), periodMonths: 1, label: '1 месяц' };
+    case '3m':
+      return { endIso: addMonthsIso(baseDate, 3), periodMonths: 3, label: '3 месяца' };
+    case '6m':
+      return { endIso: addMonthsIso(baseDate, 6), periodMonths: 6, label: '6 месяцев' };
+    case '12m':
+      return { endIso: addMonthsIso(baseDate, 12), periodMonths: 12, label: '12 месяцев' };
+    case 'lifetime':
+      return { endIso: '2099-12-31T23:59:59.000Z', periodMonths: 12, label: 'Бессрочно' };
+  }
+}
+
+export async function grantManualSubscription(params: {
+  organizationId: string;
+  tariffId: TariffId;
+  durationKey: ManualGrantDurationKey;
+  actorUserId: string;
+  reason?: string;
+}): Promise<{ previous: SubscriptionInfo | null; current: SubscriptionInfo }> {
+  const previous = await getOrganizationSubscription(params.organizationId);
+  const existing = await db.query<{
+    id: string;
+    status: SubscriptionStatus;
+    current_period_end?: string;
+  }>(
+    'SELECT id, status, current_period_end FROM subscriptions WHERE organization_id = $1',
+    [params.organizationId]
+  );
+
+  const now = new Date();
+  const baseDate =
+    existing.rows[0]?.status === 'active' &&
+    existing.rows[0]?.current_period_end &&
+    new Date(existing.rows[0].current_period_end) > now &&
+    params.durationKey !== 'lifetime'
+      ? new Date(existing.rows[0].current_period_end)
+      : now;
+
+  const { endIso, periodMonths, label } = computeManualEndDate(params.durationKey, baseDate);
+  const periodStartIso = now.toISOString();
+  const reasonStr = params.reason || `ADMIN_MANUAL_GRANT_${params.durationKey.toUpperCase()}`;
+
+  if (existing.rows.length === 0) {
+    const subId = `sub-${uuidv4()}`;
+    await db.query(
+      `INSERT INTO subscriptions (
+         id, organization_id, tariff_id, status, billing_period_months,
+         current_period_start, current_period_end, selected_tariff_id, selected_period_months
+       ) VALUES ($1, $2, $3, 'active', $4, $5, $6, $3, $4)`,
+      [subId, params.organizationId, params.tariffId, periodMonths, periodStartIso, endIso]
+    );
+    await db.query(
+      `INSERT INTO subscription_history (
+         id, organization_id, subscription_id, previous_status, new_status,
+         tariff_id, billing_period_months, reason, actor_user_id
+       ) VALUES ($1, $2, $3, NULL, 'active', $4, $5, $6, $7)`,
+      [`subh-${uuidv4()}`, params.organizationId, subId, params.tariffId, periodMonths, reasonStr, params.actorUserId]
+    );
+  } else {
+    const sub = existing.rows[0];
+    await db.query(
+      `UPDATE subscriptions
+       SET tariff_id = $1,
+           status = 'active',
+           billing_period_months = $2,
+           current_period_start = $3,
+           current_period_end = $4,
+           selected_tariff_id = $1,
+           selected_period_months = $2,
+           expired_notified_at = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $5`,
+      [params.tariffId, periodMonths, periodStartIso, endIso, sub.id]
+    );
+    await db.query(
+      `INSERT INTO subscription_history (
+         id, organization_id, subscription_id, previous_status, new_status,
+         tariff_id, billing_period_months, reason, actor_user_id
+       ) VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8)`,
+      [`subh-${uuidv4()}`, params.organizationId, sub.id, sub.status, params.tariffId, periodMonths, reasonStr, params.actorUserId]
+    );
+  }
+
+  const livePricing = await getLivePricingConfig();
+  const tariffName = (livePricing.planById[params.tariffId] || TARIFF_BY_ID[params.tariffId]).name;
+  const endNotice = params.durationKey === 'lifetime' ? 'бессрочно' : `до ${formatDateRu(endIso)}`;
+  await notifyOrgManagers(
+    params.organizationId,
+    `Подписка «${tariffName}» активирована`,
+    `Администратор платформы выдал подписку «${tariffName}» (${label}, ${endNotice}).`
+  );
+
+  const current = await getOrganizationSubscription(params.organizationId);
+  return { previous, current: current! };
+}
+
+export async function revokeSubscription(params: {
+  organizationId: string;
+  actorUserId: string;
+  reason?: string;
+}): Promise<{ previous: SubscriptionInfo | null; current: SubscriptionInfo | null }> {
+  const previous = await getOrganizationSubscription(params.organizationId);
+  const existing = await db.query<{
+    id: string;
+    status: SubscriptionStatus;
+    tariff_id: string;
+    billing_period_months: number;
+  }>(
+    'SELECT id, status, tariff_id, billing_period_months FROM subscriptions WHERE organization_id = $1',
+    [params.organizationId]
+  );
+
+  if (existing.rows.length === 0) {
+    return { previous, current: null };
+  }
+
+  const sub = existing.rows[0];
+  const nowIso = new Date().toISOString();
+  await db.query(
+    `UPDATE subscriptions
+     SET status = 'expired_readonly',
+         current_period_end = $1,
+         trial_ends_at = CASE WHEN status = 'trial' THEN $1 ELSE trial_ends_at END,
+         expired_notified_at = $1,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2`,
+    [nowIso, sub.id]
+  );
+  await db.query(
+    `INSERT INTO subscription_history (
+       id, organization_id, subscription_id, previous_status, new_status,
+       tariff_id, billing_period_months, reason, actor_user_id
+     ) VALUES ($1, $2, $3, $4, 'expired_readonly', $5, $6, $7, $8)`,
+    [
+      `subh-${uuidv4()}`,
+      params.organizationId,
+      sub.id,
+      sub.status,
+      sub.tariff_id,
+      Number(sub.billing_period_months || 1),
+      params.reason || 'ADMIN_MANUAL_REVOKE',
+      params.actorUserId,
+    ]
+  );
+
+  await notifyOrgManagers(
+    params.organizationId,
+    'Подписка приостановлена',
+    'Действие подписки завершено администратором. Кабинет переведён в режим чтения; ваши данные и экспорт сохранены.'
+  );
+
+  const current = await getOrganizationSubscription(params.organizationId);
+  return { previous, current };
 }
 
 export async function runTrialLifecycleChecks(): Promise<void> {

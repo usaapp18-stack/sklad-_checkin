@@ -62,7 +62,11 @@ export function useRouterLocation(): { pathname: string; search: string } {
 export function useDocumentSeo(pathname: string, dynamicMetrikaId?: string): void {
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const normalized = pathname.startsWith('/app') ? '/app' : normalizePathname(pathname);
+    const normalized = pathname.startsWith('/admin')
+      ? '/admin'
+      : pathname.startsWith('/app')
+      ? '/app'
+      : normalizePathname(pathname);
     const meta = SEO_META_BY_PATH[normalized] || SEO_META_BY_PATH['/'];
 
     document.title = meta.title;
@@ -129,7 +133,7 @@ export function getPlanSelectionHint(): PlanSelectionHint {
       if (isValidTariffId(urlPlan)) {
         const hint: PlanSelectionHint = {
           plan: urlPlan,
-          period: normalizeBillingPeriod(urlPeriod || 1),
+          period: normalizeBillingPeriod(urlPeriod || 3),
         };
         savePlanSelectionHint(hint.plan, hint.period);
         return hint;
@@ -141,7 +145,7 @@ export function getPlanSelectionHint(): PlanSelectionHint {
         if (isValidTariffId(parsed?.plan)) {
           return {
             plan: parsed.plan,
-            period: normalizeBillingPeriod(parsed.period || 1),
+            period: normalizeBillingPeriod(parsed.period || 3),
           };
         }
       }
@@ -149,7 +153,7 @@ export function getPlanSelectionHint(): PlanSelectionHint {
       // ignore
     }
   }
-  return { plan: 'business', period: 1 };
+  return { plan: 'business', period: 3 };
 }
 
 export function clearPlanSelectionHint(): void {

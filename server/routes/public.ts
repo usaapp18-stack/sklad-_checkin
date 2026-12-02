@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { db } from '../db/index';
 import { publicContactRateLimiter } from '../middleware/auth';
 import { telegramService, escapeMarkdown } from '../services/telegram';
+import { getLivePricingConfig } from '../services/pricing';
+import { createTicketFromContactLead } from '../services/support';
 
 export const publicRouter = Router();
 
@@ -40,6 +42,22 @@ publicRouter.get('/config', (_req: Request, res: Response): void => {
   });
 });
 
+// GET /api/v1/public/pricing (Live tariffs & discounts)
+publicRouter.get('/pricing', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const livePricing = await getLivePricingConfig();
+    res.json({
+      success: true,
+      plans: livePricing.plans,
+      periods: livePricing.periods,
+      discounts: livePricing.discounts,
+    });
+  } catch (err) {
+    console.error('[Public Pricing] Fetch error:', err);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: 'Ошибка загрузки тарифов' } });
+  }
+});
+
 // POST /api/v1/public/contact
 publicRouter.post('/contact', publicContactRateLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
@@ -67,6 +85,14 @@ publicRouter.post('/contact', publicContactRateLimiter, async (req: Request, res
        VALUES ($1, $2, $3, $4, $5, TRUE, $6, 'new')`,
       [id, name, contact, topic, message, ip]
     );
+
+    await createTicketFromContactLead({
+      leadId: id,
+      name,
+      contact,
+      topic,
+      message,
+    });
 
     if (telegramService.isConfigured()) {
       telegramService

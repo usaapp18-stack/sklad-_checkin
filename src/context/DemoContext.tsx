@@ -549,6 +549,7 @@ export const DemoAppProvider: React.FC<DemoAppProviderProps> = ({
     createOrganization: async () => blockedResult('Создание организации'),
     updateOrganization: async () => blockedResult('Редактирование организации'),
     refreshOrganization: async () => {},
+    refreshAuth: async () => {},
     refreshData: async () => {},
 
     warehousePositions: [...DEFAULT_WAREHOUSE_POSITIONS],

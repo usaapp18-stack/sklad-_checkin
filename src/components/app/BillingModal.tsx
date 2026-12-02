@@ -1,19 +1,16 @@
 import React, { useEffect, useId, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
-  BILLING_PERIODS,
   BillingPeriodMonths,
-  TARIFF_PLANS,
   TariffId,
-  calculateTariffPrice,
   formatRub,
 } from '../../config/tariffs';
+import { useLivePricing } from '../../hooks/useLivePricing';
 import { BillingPaymentItem } from '../../types';
 import { trackAnalyticsEvent } from '../../config/site';
 import { getPlanSelectionHint } from '../../utils/router';
 import {
   AlertCircle,
-  Building2,
   Check,
   CreditCard,
   FileText,
@@ -21,6 +18,7 @@ import {
   Loader2,
   QrCode,
   Split,
+  Tag,
   X,
 } from 'lucide-react';
 
@@ -38,12 +36,45 @@ interface ProvidersStatus {
   yandexSplitConfigured: boolean;
 }
 
+function normalizeProviders(raw: any): ProvidersStatus {
+  if (Array.isArray(raw)) {
+    const byMethod = new Map<string, boolean>();
+    for (const item of raw) {
+      if (item && typeof item.method === 'string') {
+        byMethod.set(item.method, Boolean(item.configured));
+      }
+    }
+    return {
+      yookassaConfigured: byMethod.get('card') ?? false,
+      sbpConfigured: byMethod.get('sbp') ?? false,
+      invoiceConfigured: byMethod.get('invoice') ?? true,
+      yandexSplitConfigured: byMethod.get('yandex_split') ?? false,
+    };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      yookassaConfigured: Boolean(raw.yookassaConfigured),
+      sbpConfigured: Boolean(raw.sbpConfigured),
+      invoiceConfigured: raw.invoiceConfigured !== undefined ? Boolean(raw.invoiceConfigured) : true,
+      yandexSplitConfigured: Boolean(raw.yandexSplitConfigured),
+    };
+  }
+  return {
+    yookassaConfigured: false,
+    sbpConfigured: false,
+    invoiceConfigured: true,
+    yandexSplitConfigured: false,
+  };
+}
+
 export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) => {
   const companyNameId = useId();
   const companyInnId = useId();
   const companyKppId = useId();
   const companyAddressId = useId();
+  const promoInputId = useId();
   const { apiFetch, subscription, organization, refreshOrganization } = useApp();
+  const { plans, planById, periods, calculatePrice } = useLivePricing();
   const initialHint = getPlanSelectionHint();
 
   const [selectedTariff, setSelectedTariff] = useState<TariffId>(
@@ -52,7 +83,13 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
   const [selectedPeriod, setSelectedPeriod] = useState<BillingPeriodMonths>(
     subscription?.selectedPeriodMonths || subscription?.billingPeriodMonths || initialHint.period
   );
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodKey>('card');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodKey>('invoice');
+
+  // Promo code state
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discountPercent: number } | null>(null);
+  const [promoLoading, setPromoLoading] = useState(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -79,6 +116,15 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
 
   useEffect(() => {
     if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     setError(null);
     setSuccessPayment(null);
     setCompanyName(organization?.name || '');
@@ -94,7 +140,15 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
         if (!cancelled && data?.success) {
           if (data.usage) setUsage(data.usage);
           if (Array.isArray(data.payments)) setPayments(data.payments);
-          if (data.providers) setProviders(data.providers);
+          if (data.providers) {
+            const norm = normalizeProviders(data.providers);
+            setProviders(norm);
+            if (norm.yookassaConfigured) {
+              setPaymentMethod('card');
+            } else {
+              setPaymentMethod('invoice');
+            }
+          }
           if (data.subscription?.selectedTariffId) {
             setSelectedTariff(data.subscription.selectedTariffId);
           }
@@ -116,8 +170,8 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
 
   if (!isOpen) return null;
 
-  const priceCalc = calculateTariffPrice(selectedTariff, selectedPeriod);
-  const chosenPlan = TARIFF_PLANS.find(p => p.id === selectedTariff)!;
+  const priceCalc = calculatePrice(selectedTariff, selectedPeriod, appliedPromo?.discountPercent || 0);
+  const chosenPlan = planById[selectedTariff] || plans[1] || plans[0];
 
   const exceedsLocationLimit = usage.locationsCount > chosenPlan.maxLocations;
   const exceedsStaffLimit = usage.staffCount > chosenPlan.maxStaff;
@@ -131,6 +185,47 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
       : paymentMethod === 'sbp'
       ? providers.sbpConfigured
       : providers.yandexSplitConfigured;
+
+  const handleApplyPromo = async () => {
+    const trimmed = promoCodeInput.trim().toUpperCase();
+    setPromoError(null);
+    if (!trimmed) {
+      setPromoError('Введите код промокода');
+      return;
+    }
+    setPromoLoading(true);
+    try {
+      const res = await apiFetch('/api/v1/billing/validate-promo', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: trimmed,
+          tariffId: selectedTariff,
+          periodMonths: selectedPeriod,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success || !data?.promo) {
+        setAppliedPromo(null);
+        setPromoError(data?.error?.message || 'Промокод недействителен');
+        return;
+      }
+      setAppliedPromo({
+        code: data.promo.code,
+        discountPercent: Number(data.promo.discountPercent || 0),
+      });
+      setPromoCodeInput(data.promo.code);
+    } catch {
+      setPromoError('Не удалось проверить промокод');
+    } finally {
+      setPromoLoading(false);
+    }
+  };
+
+  const handleRemovePromo = () => {
+    setAppliedPromo(null);
+    setPromoCodeInput('');
+    setPromoError(null);
+  };
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,7 +244,8 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
       tariff: selectedTariff,
       period_months: selectedPeriod,
       payment_method: paymentMethod,
-      amount_rub: priceCalc.finalPriceRub,
+      amount_rub: priceCalc.finalAfterPromoRub,
+      promo_code: appliedPromo?.code || undefined,
     });
 
     try {
@@ -159,6 +255,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
           tariffId: selectedTariff,
           periodMonths: selectedPeriod,
           paymentMethod,
+          promoCode: appliedPromo?.code || undefined,
           returnUrl: typeof window !== 'undefined' ? `${window.location.origin}/app` : undefined,
           companyRequisites:
             paymentMethod === 'invoice'
@@ -182,7 +279,6 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
       setSuccessPayment(created);
       setPayments(prev => [created, ...prev]);
 
-      // Note: Do not use window.open; show explicit clickable confirmation link in UI
       refreshOrganization().catch(() => {});
     } catch (err: any) {
       setError(err?.message || 'Ошибка соединения при создании платежа');
@@ -197,6 +293,9 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
       role="dialog"
       aria-modal="true"
       aria-labelledby="billing-modal-title"
+      onClick={e => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-4xl bg-white border border-[#d9dbe0] rounded-md overflow-hidden my-auto max-h-[92dvh] flex flex-col">
         {/* Header */}
@@ -252,7 +351,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
           <div className="space-y-2">
             <div className="text-xs font-semibold text-[#2d313b]">Период оплаты и скидка за длительность</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {BILLING_PERIODS.map(p => {
+              {periods.map(p => {
                 const active = selectedPeriod === p.months;
                 return (
                   <button
@@ -269,7 +368,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
                     {p.discountPercent > 0 && (
                       <span
                         className={`font-mono text-[11px] ${
-                          active ? 'text-[#2f63ff]' : 'text-emerald-700'
+                          active ? 'text-[#a9bcff]' : 'text-emerald-700'
                         }`}
                       >
                         −{p.discountPercent}%
@@ -283,8 +382,8 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
 
           {/* 3 Tariff Plans */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {TARIFF_PLANS.map(plan => {
-              const calc = calculateTariffPrice(plan.id, selectedPeriod);
+            {plans.map(plan => {
+              const calc = calculatePrice(plan.id, selectedPeriod, appliedPromo?.discountPercent || 0);
               const isSelected = selectedTariff === plan.id;
               return (
                 <button
@@ -308,8 +407,15 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
                   </div>
 
                   <div className="space-y-1 pt-2 border-t border-[#e5e7eb]">
-                    <div className="text-lg font-bold font-mono tabular-nums text-[#111111]">
-                      {formatRub(calc.finalPriceRub)}
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-lg font-bold font-mono tabular-nums text-[#111111]">
+                        {formatRub(calc.finalAfterPromoRub)}
+                      </span>
+                      {calc.promoDiscountRub > 0 && (
+                        <span className="text-xs font-mono tabular-nums text-[#5d6270] line-through">
+                          {formatRub(calc.finalPriceRub)}
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-[#5d6270] font-mono tabular-nums">
                       {formatRub(calc.effectiveMonthlyRub)} / мес
@@ -322,6 +428,55 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
                 </button>
               );
             })}
+          </div>
+
+          {/* Promo Code Block */}
+          <div className="p-4 bg-[#f7f9ff] border border-[#d9dbe0] rounded-md space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <label htmlFor={promoInputId} className="text-xs font-semibold text-[#111111] inline-flex items-center gap-1.5 shrink-0">
+                <Tag className="w-3.5 h-3.5 text-[#2f63ff]" />
+                <span>Промокод на скидку</span>
+              </label>
+              <div className="flex items-center gap-2 flex-1">
+                <input
+                  id={promoInputId}
+                  type="text"
+                  value={promoCodeInput}
+                  onChange={e => {
+                    setPromoCodeInput(e.target.value.toUpperCase());
+                    if (promoError) setPromoError(null);
+                  }}
+                  placeholder="Например: SKLAD20"
+                  disabled={Boolean(appliedPromo)}
+                  className="flex-1 max-w-[220px] px-3 py-1.5 bg-white border border-[#d9dbe0] rounded text-xs font-mono uppercase text-[#111111] focus:outline-none focus:border-[#2f63ff] disabled:bg-[#f3f4f6]"
+                />
+                {appliedPromo ? (
+                  <button
+                    type="button"
+                    onClick={handleRemovePromo}
+                    className="px-3 py-1.5 bg-white border border-[#d9dbe0] hover:border-[#111111] text-xs font-semibold text-[#111111] rounded cursor-pointer transition-colors"
+                  >
+                    Сбросить
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleApplyPromo}
+                    disabled={promoLoading || !promoCodeInput.trim()}
+                    className="px-3.5 py-1.5 bg-[#111111] hover:bg-[#2f63ff] disabled:bg-[#e5e7eb] disabled:text-[#5d6270] text-white text-xs font-semibold rounded cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                  >
+                    {promoLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Применить</span>
+                  </button>
+                )}
+              </div>
+              {appliedPromo && (
+                <div className="text-xs font-semibold text-emerald-700 font-mono tabular-nums">
+                  Активен {appliedPromo.code}: −{appliedPromo.discountPercent}% (−{formatRub(priceCalc.promoDiscountRub)})
+                </div>
+              )}
+            </div>
+            {promoError && <div className="text-xs text-rose-700">{promoError}</div>}
           </div>
 
           {isDowngradeBlocked && (
@@ -360,14 +515,14 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
                   label: 'Счёт для юрлиц',
                   icon: Landmark,
                   ready: providers.invoiceConfigured,
-                  note: 'Выставление счёта PDF/реквизиты',
+                  note: 'Выставление счёта / реквизиты',
                 },
                 {
                   id: 'yandex_split' as const,
                   label: 'Яндекс Сплит',
                   icon: Split,
                   ready: providers.yandexSplitConfigured,
-                  note: 'Не подключено',
+                  note: providers.yandexSplitConfigured ? 'Яндекс Пэй готов' : 'Не подключено',
                 },
               ].map(m => {
                 const Icon = m.icon;
@@ -486,12 +641,17 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
             )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-              <div className="text-xs text-[#2d313b]">
-                Итого к оплате:{' '}
+              <div className="text-xs text-[#2d313b] flex items-baseline gap-2 flex-wrap">
+                <span>Итого к оплате:</span>
+                {priceCalc.promoDiscountRub > 0 && (
+                  <span className="font-mono tabular-nums text-[#5d6270] line-through">
+                    {formatRub(priceCalc.finalPriceRub)}
+                  </span>
+                )}
                 <strong className="text-base font-mono tabular-nums text-[#111111]">
-                  {formatRub(priceCalc.finalPriceRub)}
-                </strong>{' '}
-                за {selectedPeriod} мес.
+                  {formatRub(priceCalc.finalAfterPromoRub)}
+                </strong>
+                <span>за {selectedPeriod} мес.</span>
               </div>
               <button
                 type="submit"
@@ -542,11 +702,26 @@ export const BillingModal: React.FC<BillingModalProps> = ({ isOpen, onClose }) =
                           {formatRub(p.amountRub)}
                         </td>
                         <td className="py-2 px-3">
-                          {p.status === 'succeeded'
-                            ? 'Оплачен'
-                            : p.status === 'pending'
-                            ? 'Ожидает оплаты'
-                            : p.status}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                p.status === 'succeeded'
+                                  ? 'bg-emerald-600'
+                                  : p.status === 'pending'
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                              }`}
+                            />
+                            <span>
+                              {p.status === 'succeeded'
+                                ? 'Оплачен'
+                                : p.status === 'pending'
+                                ? 'Ожидает оплаты'
+                                : p.status === 'canceled'
+                                ? 'Отменён'
+                                : p.status}
+                            </span>
+                          </span>
                         </td>
                       </tr>
                     ))}

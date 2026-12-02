@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { TARIFF_BY_ID, calculateTariffPrice, formatRub } from '../../config/tariffs';
+import { formatRub } from '../../config/tariffs';
+import { useLivePricing } from '../../hooks/useLivePricing';
 import { trackAnalyticsEvent } from '../../config/site';
 import { getPlanSelectionHint, navigate } from '../../utils/router';
 import { BrandLogo, BrandWord } from '../../components/common/BrandLogo';
@@ -12,9 +13,10 @@ export const RegisterPage: React.FC = () => {
   const phoneId = useId();
   const passwordId = useId();
   const { registerManager } = useApp();
+  const { planById, calculatePrice } = useLivePricing();
   const hint = getPlanSelectionHint();
-  const plan = TARIFF_BY_ID[hint.plan] || TARIFF_BY_ID.business;
-  const calc = calculateTariffPrice(plan.id, hint.period);
+  const plan = planById[hint.plan] || planById.business;
+  const calc = calculatePrice(plan.id, hint.period);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
